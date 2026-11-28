@@ -1592,7 +1592,12 @@ static uint32_t fxaa_frag(Combo* pv, uint32_t* vert_out = nullptr) {
         Binding b = g_st.ubuf[nst][1];
         if (!b.addr) continue;
         uint32_t a = (uint32_t)b.addr;
-        if (nst == 1 && b.size >= 24 && is(a, 0, 2560) && is(a, 1, 1440) && is(a, 2, 640) && is(a, 3, 360) && is(a, 4, 1280) && is(a, 5, 720)) frag = a;
+        // Daitama Observatory (f002, user 11-29 "Itsuki blurry"): the same FXAA draw with the first two constants 0, so
+        // FSR 3 / DLSS / SMAA never ran there and an upscaled scene stayed at its low size (stretched)
+        auto zero = [](uint32_t a, int i) { return ld32(a + 4 * i) == 0; };
+        if (nst == 1 && b.size >= 24 && ((is(a, 0, 2560) && is(a, 1, 1440)) || (zero(a, 0) && zero(a, 1))) && is(a, 2, 640) &&
+            is(a, 3, 360) && is(a, 4, 1280) && is(a, 5, 720))
+            frag = a;
         if (nst == 0 && b.size >= 8 && is(a, 0, 1280) && is(a, 1, 720)) vert = a;
     }
     if (vert_out) *vert_out = vert;

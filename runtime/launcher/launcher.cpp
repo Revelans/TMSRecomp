@@ -106,10 +106,14 @@ static bool is_data(const fs::path& p) {
     return fs::exists(p / "link" / "image.bin", ec) && fs::exists(p / "romfs", ec);
 }
 
-// The data folder tms.exe will use: ini "data", else the folder above the build folder (tms.exe's order).
+// The data folder tms.exe will use: ini "data", else the folder above the build folder, else Setup's default
+// <install>\game (tms.exe's order). Issue #20: when the ini line does not lead to the data (not saved, or a path the
+// ANSI code page cannot hold), the default folder still counts, so a finished setup is not asked for again.
 static void find_data() {
     std::string d = get("data", "");
-    g_data = !d.empty() ? fs::path(wide(d)) : is_data(g_dir.parent_path()) ? g_dir.parent_path() : fs::path();
+    g_data = !d.empty() ? fs::path(wide(d)) : fs::path();
+    for (const fs::path& p : {g_dir.parent_path(), g_dir / "game"})
+        if (!is_data(g_data) && is_data(p)) g_data = p;
 }
 
 static void load() {
@@ -2837,7 +2841,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         else if (wp == 1 && g_su.done && is_data(g_data)) {  // finished: remember the data folder and the build inputs
             std::ofstream(built_file(), std::ios::binary) << build_signature();
             set("data", narrow(g_data.wstring()));
-            save();
+            if (!save()) MessageBoxW(g_wnd, (L"Could not write " + g_ini.wstring() + L": the next start will not know the game folder.").c_str(), L"TMSRecomp", MB_ICONWARNING);
             scan_mods();
             load_hero();
             apply_icon();

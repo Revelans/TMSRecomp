@@ -706,6 +706,7 @@ static int tms_main(int argc, char** argv) {
     }
     if (!is_data(g_data)) {  // the default layout: <data>\build\tms.exe
         if (is_data(exe_dir.parent_path())) g_data = exe_dir.parent_path();
+        else if (is_data(exe_dir / "game")) g_data = exe_dir / "game";  // Setup's default <install>\game (issue #20)
         else if (auto p = pick_data_folder(); is_data(p)) {
             g_data = p;
             std::ofstream(ini, std::ios::app) << "data = " << p.string() << "\n";

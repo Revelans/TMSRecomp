@@ -709,6 +709,19 @@ static uint64_t g_import_frame = 0, g_import_bytes = 0;
 static std::atomic<uint64_t> g_import_gen{1};  // bumped every frame (imports_trim): cached guest_buffer handles last one frame
 uint64_t import_gen() { return g_import_gen.load(std::memory_order_acquire); }
 
+// Windows (0.1.9 regression, Augs: 0.9-1.4 s hitches, all "pool imports"): whole pools, imported once and kept, as up
+// to 0.1.8. Windows imports are slow (each pins its pages), and 2 MiB windows released after 5 s were imported again
+// and again. The windows and their release are for AMD's Linux kernel driver (above). NX_IMPORT_WHOLE=0/1 overrides.
+static bool import_whole() {
+    static const bool w = getenv("NX_IMPORT_WHOLE") ? atoi(getenv("NX_IMPORT_WHOLE")) != 0
+#ifdef _WIN32
+                                                    : true;
+#else
+                                                    : false;
+#endif
+    return w;
+}
+
 static VkBuffer import_range(uint32_t base, uint32_t size) {
     HitchTimer ht{HITCH_IMPORT};
     mem_make_writable(base, size);  // Linux: the driver pins the pages for writing (watched pages are read-only)
@@ -742,7 +755,7 @@ GuestBuffer guest_buffer(uint64_t gpu, uint64_t need) {
     nvn::Pool* p = nvn::pool_of(gpu, &off);
     if (!p) return {VK_NULL_HANDLE, 0};
     const uint64_t addr = p->addr + (uint64_t)off, pool_end = (uint64_t)p->addr + p->size;
-    static const bool whole = getenv("NX_IMPORT_WHOLE") && atoi(getenv("NX_IMPORT_WHOLE"));
+    static const bool whole = import_whole();
     if (!need || whole) need = pool_end - addr;  // unknown size: to the end of the pool
     need = std::min<uint64_t>(std::max<uint64_t>(need, 1), pool_end - addr);
     // an import that holds [addr, addr + need): the nearest bases at or below addr (windows overlap only within a few)
@@ -766,6 +779,7 @@ GuestBuffer guest_buffer(uint64_t gpu, uint64_t need) {
 }
 
 void imports_trim() {  // once per presented frame (g_vk_lock held)
+    if (import_whole()) return;  // whole pools stay imported (the game re-creates them at the same addresses): handles stay valid
     g_import_gen++;  // per frame: cached handles (vk_replay vertex binds) live one frame, so each frame's first use refreshes the import's frame / serial
     static const uint64_t keep = getenv("NX_IMPORT_KEEP") ? std::max(2, atoi(getenv("NX_IMPORT_KEEP"))) : 300;  // frames (test)
     if (++g_import_frame % std::min<uint64_t>(60, keep)) return;

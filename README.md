@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.1.9 beta.** It is tested until the chapter 2 Idolasphere with
+> **v0.1.9.1 beta.** It is tested until the chapter 2 Idolasphere with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld). **Anything after that is unknown territory**,
 > as are Intel GPUs, weaker PCs and Linux / Steam Deck: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.1.9](#whats-new-in-v019)
+- [What's new in v0.1.9.1](#whats-new-in-v0191)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -160,6 +160,20 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - **One-click updates** from this repository's releases (see [Updating](#updating)).
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
+
+## What's new in v0.1.9.1
+
+Emergency update: fixes a stutter that v0.1.9 added on Windows. Please update.
+
+A version with four numbers (like 0.1.9.1) is an emergency update: it fixes a regression the version before it
+added, so everything that worked before works again.
+
+- **Stutter fixed** (thanks Augs!): v0.1.9 could freeze for up to 1.5 s in battles and when moving between areas on
+  Windows. The game now hands its memory to the graphics card once and keeps it, as in v0.1.8.
+- **Daitama Observatory looked blurry:** DLSS, FSR 3 and SMAA did not run in that area, so with a lower 3D resolution
+  the picture was only stretched. They work there now.
+- **Launcher asked for Setup at every start** (issue #20): it now also finds the game in the standard
+  `TMSRecomp\game` folder.
 
 ## What's new in v0.1.9
 
