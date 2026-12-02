@@ -101,7 +101,11 @@ const PageRow k_pages[6][11] = {
     },
     {
         // PC 6/6 (Promise 11-28: no black bars at 21:9)
+        {L"Stage Rank multiplier", true, "Stage Rank points from battles and events x N."},
         {L"Ultrawide sides", false, "Ultrawide: a blurred copy of 16:9 pictures and movies at the sides."},
+        {L"SP gauge multiplier", true, "Special (SP) gauge gain from hits and dodges x N."},
+        {L"SP from own actions", false, "On: the SP gauge also grows when your party acts. Off: only hits taken and dodges."},
+        {L"Damage forecast", false, "Battle: the target's HP bar blinks the HP the action would take (no crits)."},
     },
 };
 constexpr int kPcPages = (int)(sizeof k_pages / sizeof k_pages[0]);
@@ -191,7 +195,7 @@ void show_game_help(Cpu* c, uint32_t s) {
 void show_help(Cpu* c, uint32_t s) {
     const int i = (int)ld32(s + 0x124);
     if (i < 0 || i > 10) return;
-    std::string h = prow(i).help;
+    std::string h = prow(i).help ? prow(i).help : "";  // null on a page's empty rows (page 6: cursor left low from page 5)
     SettingItem it;
     if (prow(i).name && prow(i).slider && overlay_setting(prow(i).name, it) && g_cur[i] < (int)it.choices.size())
         h = it.name + ": " + it.choices[g_cur[i]] + ". " + h;

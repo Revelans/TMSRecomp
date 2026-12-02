@@ -172,3 +172,9 @@
 0x006dbc5c mana_frame_copy  # (dec, desc, src): CRI Mana copies one decoded MPV (MPEG-1 / Sofdec.Prime) frame into the app planes; desc = 3 x {ptr, w, h, pitch} Y / U / V (hle_movie.cpp 4K swap)
 0x00598278 frustum_lookat  # (s1 fov y, s2 near, s3 far, s4 aspect; r2 eye, r3 target, [sp] up): view + frustum corners (tan(fov/2)); only caller 0x597e70. Ultrawide shadows study (s131)
 0x00597e70 frustum_lookat_caller  # (s1 fov y, s2 near, s3 far, s4 aspect) -> frustum_lookat; the shadow cascade fit (caller 0x59587c; also 0x594cf0). Ultrawide: aspect widened (hle_sys.cpp)
+0x0048546c result_apply  # (result params): the RESULTS screen applies the gains to each member: EXP to the character record +0x60, Stage Rank points u16 params +0x2e + 2 * member (battle and Lua AddResultParamFavorite) to record +0x5c (rank +0x58, table StageRankUpTable, max 20); Stage Rank multiplier (hle_sys.cpp)
+0x002b8bc8 btl_resolve     # (btl, actor idx, target idx, skill id, [sp] rank, [sp+4] slot, [sp+8..+0x14] ?, [sp+0x18] weapon id): resolves one action into the result slot btl +0x2134 + slot * 0x2dc (HP delta +0x2150, flags +0x2144); damage forecast what-if (hle_sys.cpp)
+0x0029c35c btl_rand        # (n): battle RNG, 0..n-1 (xorshift state btl +0x19478); pinned during the damage forecast
+0x0029c418 btl_randf       # (s0 x): battle RNG float 0..x; pinned during the damage forecast
+0x005aa3fc rng_next        # (state, mode): RNG core (xorshift128 / LCG); damage variance 0x29e0e4 calls it directly (lr 0x29e230)
+0x002b8b6c btl_sp_add      # (btl, s16 delta): Special (SP) gauge btl+0x524 += delta, clamp 0..300 (100 = 1 SP); sets the star widget hud+0x5bc via 0x24df5c (target, animate); callers 0x306a24 / 0x306c04 / 0x307278 (hit taken / dodge, + char bonus data +0x192), 0x3078d4 (+3); persistent copy game data +0x3e466 (0x332194 loads it)

@@ -2029,27 +2029,28 @@ Image* hdr_scene_target(uint32_t w, uint32_t h, VkFormat from) {
     return &g_hdr_scene;
 }
 static void hdr_pass(int slot, Image* src, Image& st, const std::shared_ptr<const rt::SubsBitmap>& subs) {
-    struct Pass { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSet sets[4]; VkBuffer dummy; };
+    struct Pass { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSet sets[4]; VkBuffer dummy, global; bool cleared; };
     static Pass* hp = [] {
         auto* p = new Pass{};
         VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, sizeof k_hdr_spv, k_hdr_spv};
         VkShaderModule mod;
         VKC(vkCreateShaderModule(dev, &smi, nullptr, &mod));
-        VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+        VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
                                              {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
                                              {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
-                                             {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT}};
-        VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 4, b};
+                                             {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+                                             {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT}};
+        VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 5, b};
         VkDescriptorSetLayout dsl;
         VKC(vkCreateDescriptorSetLayout(dev, &dli, nullptr, &dsl));
-        VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 60};
+        VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 68};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &dsl, 1, &pr};
         VKC(vkCreatePipelineLayout(dev, &pli, nullptr, &p->layout));
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main"};
         ci.layout = p->layout;
         VKC(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p->pipe));
-        VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}};
+        VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8}};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 4, 3, ps};
         VkDescriptorPool pool;
         VKC(vkCreateDescriptorPool(dev, &dpi, nullptr, &pool));
@@ -2069,11 +2070,19 @@ static void hdr_pass(int slot, Image* src, Image& st, const std::shared_ptr<cons
         VkDeviceMemory dm;
         VKC(vkAllocateMemory(dev, &mai, nullptr, &dm));
         VKC(vkBindBufferMemory(dev, p->dummy, dm, 0));
+        // global factor buffer (Hdr.cs binding 4: covered samples, samples, factor), own memory like the dummy
+        bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VKC(vkCreateBuffer(dev, &bci, nullptr, &p->global));
+        vkGetBufferMemoryRequirements(dev, p->global, &req);
+        VkMemoryAllocateInfo gai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+        VkDeviceMemory gm;
+        VKC(vkAllocateMemory(dev, &gai, nullptr, &gm));
+        VKC(vkBindBufferMemory(dev, p->global, gm, 0));
         log("vk: HDR output pass ready");
         return p;
     }();
     VkBuffer sb = subs ? subs_buffer(slot, st, subs) : VK_NULL_HANDLE;
-    struct { int32_t sw, sh, dw, dh, bx, by, bw, bh; float paper, knee, peak; int32_t mode; float itm, sat; int32_t scene; } pc{};
+    struct { int32_t sw, sh, dw, dh, bx, by, bw, bh; float paper, knee, peak; int32_t mode; float itm, sat; int32_t scene, phase; float dt; } pc{};
     pc.sw = (int32_t)src->w, pc.sh = (int32_t)src->h, pc.dw = (int32_t)st.w, pc.dh = (int32_t)st.h;
     if (sb) pc.bx = subs->x, pc.by = subs->y, pc.bw = subs->w, pc.bh = subs->h;
     pc.peak = rt::hdr_peak_setting() > 0 ? (float)rt::hdr_peak_setting() : g_hdr_screen_peak >= 200 ? g_hdr_screen_peak : 1000.f;
@@ -2090,14 +2099,34 @@ static void hdr_pass(int slot, Image* src, Image& st, const std::shared_ptr<cons
     if (scene) transition(g_cb, &g_hdr_scene, VK_IMAGE_LAYOUT_GENERAL);
     VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, src->view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, st.view, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, scene ? g_hdr_scene.view : src->view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo bi{sb ? sb : hp->dummy, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet wr[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[0]},
+    VkDescriptorBufferInfo bi{sb ? sb : hp->dummy, 0, VK_WHOLE_SIZE}, gi{hp->global, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet wr[5] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[0]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[1]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi},
-                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 3, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[2]}};
-    vkUpdateDescriptorSets(dev, 4, wr, 0, nullptr);
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 3, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[2]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, hp->sets[slot], 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gi}};
+    vkUpdateDescriptorSets(dev, 5, wr, 0, nullptr);
+    // the global factor buffer: shader writes of one dispatch visible to the next (and to the next frame's)
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    auto barrier = [&] { vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr); };
+    if (!hp->cleared) vkCmdFillBuffer(g_cb, hp->global, 0, VK_WHOLE_SIZE, 0), hp->cleared = true;
+    static auto t_last = std::chrono::steady_clock::now();
+    const auto t_now = std::chrono::steady_clock::now();
+    pc.dt = std::chrono::duration<float>(t_now - t_last).count(), t_last = t_now;
     vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, hp->pipe);
     vkCmdBindDescriptorSets(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, hp->layout, 0, 1, &hp->sets[slot], 0, nullptr);
+    // Hdr.cs phases: 0 counts 16 x 16 samples the UI / a fade covers, 1 turns that into the global factor, 2 = the output
+    barrier();
+    pc.phase = 0;
+    vkCmdPushConstants(g_cb, hp->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vkCmdDispatch(g_cb, (st.w + 127) / 128, (st.h + 127) / 128, 1);
+    barrier();
+    pc.phase = 1;
+    vkCmdPushConstants(g_cb, hp->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vkCmdDispatch(g_cb, 1, 1, 1);
+    barrier();
+    pc.phase = 2;
     vkCmdPushConstants(g_cb, hp->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(g_cb, (st.w + 7) / 8, (st.h + 7) / 8, 1);
 }

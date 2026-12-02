@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.1.9.1 beta.** It is tested until the chapter 2 Idolasphere with
+> **v0.2.0 beta.** It is tested until the chapter 2 Idolasphere with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld). **Anything after that is unknown territory**,
 > as are Intel GPUs, weaker PCs and Linux / Steam Deck: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.1.9.1](#whats-new-in-v0191)
+- [What's new in v0.2.0](#whats-new-in-v020)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -111,6 +111,9 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Optional UHD texture pack and 4K story movies / camp backgrounds (separate downloads, see [Extras](#extras)).
 
 **Quality of life (all optional, in the launcher and the in-game menu)**
+- Gameplay changes the original game does not have (retry, autosave, 99 items, KO revive, level-up refill, guard
+  regen, first strike, Attack Sessions, all difficulties, NG+ requests, WEAK / RESIST markers) are **off by default**:
+  turn on the ones you want in the F1 menu, the launcher or `settings.ini`.
 - In-game settings menu (F1 or L3 + R3) with live changes, and a **Travel** page: jump to shops you have visited, or
   open the Tokyo Map from anywhere.
 - **Reveal dungeon maps**: each Idolasphere floor shows its whole layout on the minimap and map when you enter it.
@@ -124,7 +127,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - **All difficulties unlocked**: Friendly and Lunatic from the start, and every difficulty (Friendly .. Lunatic) can be
   changed mid-game in System > Settings. See [Difficulty levels](#difficulty-levels) for what each one changes.
 - Battle speed, autosave after battles (to slot 20, your own slots are untouched), field walk speed.
-- EXP, money and mastery multipliers; Sub Cast EXP; EXP level-gap penalty on/off; level-ups refill HP / EP;
+- EXP, money, mastery and Stage Rank multipliers; Sub Cast EXP; EXP level-gap penalty on/off; level-ups refill HP / EP;
   fallen members revive with 1 HP after a battle; carry 99 of each item; guarding recovers HP / EP.
 - First strike on downed field enemies, hide field enemies, weakness / resistance icons in battle, detailed skill help.
 - English subtitles for the Japanese battle voices.
@@ -161,28 +164,18 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.1.9.1
+## What's new in v0.2.0
 
-Emergency update: fixes a stutter that v0.1.9 added on Windows. Please update.
-
-A version with four numbers (like 0.1.9.1) is an emergency update: it fixes a regression the version before it
-added, so everything that worked before works again.
-
-- **Stutter fixed** (thanks Augs!): v0.1.9 could freeze for up to 1.5 s in battles and when moving between areas on
-  Windows. The game now hands its memory to the graphics card once and keeps it, as in v0.1.8.
-- **Daitama Observatory looked blurry:** DLSS, FSR 3 and SMAA did not run in that area, so with a lower 3D resolution
-  the picture was only stretched. They work there now.
-- **Launcher asked for Setup at every start** (issue #20): it now also finds the game in the standard
-  `TMSRecomp\game` folder.
-
-## What's new in v0.1.9
-
-- **Ultrawide (21:9) shadows reach the screen edges.** Before, shadows stopped at the 16:9 part of the picture and
-  the sides had none (thanks Promise!).
-- **Ultrawide warp pad:** the swirl effect stays on the pad instead of being pulled toward the screen middle (thanks
-  CTKirito!).
-- **Ultrawide side fill:** 16:9 pictures and movies show a blurred copy in the side bars instead of black. Setting
-  *Ultrawide sides* in the launcher (on by default; off = black bars).
+- **Gameplay extras off by default.** Retry, autosave, 99 items, KO revive, level-up refill, guard regen, first strike,
+  Attack Sessions, all difficulties, NG+ requests and the WEAK / RESIST markers start off in a new install. Turn on the
+  ones you want. Values already saved in `settings.ini` stay.
+- **Damage forecast** (off by default): the target's HP bar blinks the HP your selected attack or skill would take.
+- **Stage Rank multiplier** and **SP gauge multiplier** (x1 to x5), and **SP from own actions** (off by default): the
+  Special gauge also fills when your party acts.
+- **Attack items** show the numbers of their attack in the help text; +N skills (Zio +1) note what each rank adds.
+- **Fixed:** black screen after a lost boss battle with Retry on (Aversa, Gangrel); HDR ghost of the hidden scene under
+  full-screen pictures; white box around cast auras on Linux / AMD (issue #21, thanks XCyrexX and reikoayanami);
+  Settings PC 6/6 crash.
 
 Older versions: see each release's notes on the [Releases](../../releases) page.
 
@@ -292,7 +285,7 @@ stored in `settings.ini` next to `tms.exe` as `key = value`; any key can also be
 | `button_layout` | switch (default), xbox | which face button confirms |
 | `aspect` | 16:9 (default), auto, 21:9, 32:9 | ultrawide |
 | `ultrawide_fill` | 1 (default), 0 | ultrawide only: full-screen 16:9 pictures and movies (title, story movies, Tokyo map) get a blurred, zoomed copy of the picture at the sides; 0 = black sides (also the F1 menu and Settings PC 6/6) |
-| `resist_marker` | 1 (default), 0 | resist shield / RESIST popup in battle |
+| `resist_marker` | 0 (default), 1 | resist shield / RESIST popup in battle |
 | `font_hd` | 1 (default), 0 | sharp text at high resolutions (the game's glyph sheets scaled 4x with crisp edges) |
 | `battle_buttons` | 0 (default), 1, 2 | P5-style battle buttons: each command on its own button (bottom Attack, right Guard, top Skills, left Items, L Tactics (on wheels that have it), R Change, - Escape, ZR Auto battle, + Stats; also in the game's Settings PC 4/5 and the F1 / L3+R3 menu, live); 2 also shows a Persona 5 style command panel in place of the game's wheel (Windows) |
 | `key_a` .. `key_rs_right` | key names, comma separated | keyboard / mouse bindings (see [Controls](#controls)) |
@@ -304,14 +297,17 @@ stored in `settings.ini` next to `tms.exe` as `key = value`; any key can also be
 | `movie_gpu` | 1 (default), 0 | 4K movies decode on the GPU (Windows' VP9 decoder, "VP9 Video Extensions"); 0 or no decoder: on the CPU |
 | `movie_hd_fallback` | 1 (default), 0 | 4K movies drop to 720p when this PC decodes them too slowly; 0 keeps 4K |
 | `map_reveal` | 0 (default), 1 | reveal dungeon maps |
-| `ng_plus_requests` | 1 (default), 0 | the two New Game+ requests (49, 50) also in a fresh game |
+| `ng_plus_requests` | 0 (default), 1 | the two New Game+ requests (49, 50) also in a fresh game |
 | `field_costume` | 0 (default), 1 | overworld costume |
 | `language` | en (default), ja, fr, zh-Hans, zh-Hant | game text and menus (voices stay; the Uncensored mod's text is English only, so with another language its text changes are left out) |
-| `all_difficulties` | 1 (default), 0 | Friendly / Lunatic unlocked, full difficulty range in Settings |
-| `battle_retry` | 1 (default), 0 | retry lost battles |
-| `autosave` | 1 (default), 0 | save to slot 20 after battles |
-| `exp_rate`, `money_rate`, `mastery_rate` | 1 (default) and up | multipliers |
-| `sub_exp`, `exp_gap`, `levelup_refill`, `ko_revive`, `item_max99`, `guard_regen`, `first_strike` | 1 / 0 | gameplay extras |
+| `all_difficulties` | 0 (default), 1 | Friendly / Lunatic unlocked, full difficulty range in Settings |
+| `battle_retry` | 0 (default), 1 | retry lost battles |
+| `autosave` | 0 (default), 1 | save to slot 20 after battles |
+| `exp_rate`, `money_rate`, `mastery_rate`, `stage_rank_rate`, `sp_gauge_rate` | 1 (default) and up (stage rank and SP gauge 1..5) | multipliers |
+| `sp_from_actions` | 0 (default), 1 | the Special (SP) gauge also fills when a party member acts, not only when hit or dodging |
+| `damage_forecast` | 0 (default), 1 | battle: the target's HP bar blinks the HP the selected action would take (no critical hits) |
+| `sub_exp`, `exp_gap` | 1 / 0 | gameplay extras |
+| `levelup_refill`, `ko_revive`, `item_max99`, `guard_regen`, `first_strike`, `attack_session`, `weak_hint` | 0 (default), 1 | gameplay extras the original game does not have |
 | `random_battle_bgm` | 0 off, 1 game tracks, 2 custom, 3 mixed | with `custom_bgm_dir`, `custom_bgm_volume` (0 .. 10) |
 | `voice_subs` | 1 (default), 0 | English battle voice subtitles |
 | `ui_speed`, `ui_smooth` | 60 / 1 (defaults) | menu pace and smoothing above 60 fps |
@@ -324,7 +320,7 @@ The full list with explanations is at the top of `settings.ini` and in the ZIP's
 ## Saves
 
 The game's own save files live unchanged in `save\` inside your game files folder (`system.bin`, `save_*.bin`). Back
-that folder up now and then. Autosave (on by default) writes slot 20 after battles and never touches your own slots.
+that folder up now and then. Autosave (off by default) writes slot 20 after battles and never touches your own slots.
 
 **Emulator saves** (Ryujinx or a Yuzu-based emulator) use the same files and should load (not tested yet, please
 report how it goes):

@@ -1,6 +1,6 @@
 #pragma once
 // Release version (the launcher compares it with GitHub release tags).
-static const char k_version[] = "0.1.9.1";  // 0.1.0 beta = first public release (tag v0.1.0-beta)
+static const char k_version[] = "0.2.0";  // 0.1.0 beta = first public release (tag v0.1.0-beta)
 
 // Keyboard / mouse bindings (ui.cpp poll_input, launcher Game page): settings.ini key_<name> = up to 3 names, comma
 // separated; "none" = unbound. Names: SDL key names (K, Return, Left Shift, Keypad 4...), Mouse1..Mouse5, WheelUp / WheelDown.
@@ -45,23 +45,26 @@ static const char k_default_settings[] =
     ";   custom_bgm_volume: 0 .. 10 (default 7)\n"
     ";   random_bgm_bosses = 1: boss / story battles get a random track too (default 0: they keep their music)\n"
     "; ui_speed: 60 (default) menus / wheel / dialogue step at 60 Hz (never faster above 60 fps; battle HUD and Topic always keep the Switch pace); 30 = the Switch's speed\n"
-    "; attack_session = 0: a regular Attack never starts a Session (the original rule; default 1: it can)\n"
+    "; attack_session = 1: a regular Attack that hits a weakness can start a Session (default 0: the original rule)\n"
     "; ui_smooth = 0: above 60 fps menus / HUD step at 60 Hz (default 1: motion glides between the steps, up to 16 ms later)\n"
-    "; levelup_refill = 0: level-ups in battle no longer refill HP / EP\n"
+    "; levelup_refill = 1: level-ups in battle refill HP / EP (default 0: the game's rule)\n"
     "; sub_exp = 0: battle EXP only for the three members on the front line (default 1: the whole party, the game's rule)\n"
     "; exp_gap = 0: members above the enemy's level get full EXP (default 1: less per level above, the game's rule)\n"
-    "; battle_retry = 0: no \"Retry the battle?\" after a party wipe (default 1: retry with the battle's starting HP / EP / items)\n"
-    "; item_max99 = 0: consumables keep the game's stock caps (Life Stone 40, Patra Stone 90, Magic Mirror 5...; default 1: 99 each)\n"
-    "; ng_plus_requests = 0: requests 49 (Versus Grandmaster Mirage!) and 50 (The Dragon Descends) stay New Game+ only\n"
-    ";   (default 1: also in a fresh game, same conditions otherwise)\n"
+    "; battle_retry = 1: \"Retry the battle?\" after a party wipe, with the battle's starting HP / EP / items (default 0)\n"
+    "; item_max99 = 1: 99 of each consumable (default 0: the game's stock caps, Life Stone 40, Patra Stone 90, Magic Mirror 5...)\n"
+    "; ng_plus_requests = 1: requests 49 (Versus Grandmaster Mirage!) and 50 (The Dragon Descends) also in a fresh game\n"
+    ";   (default 0: New Game+ only, the game's rule)\n"
+    "; exp_rate / money_rate / mastery_rate / stage_rank_rate / sp_gauge_rate: 1 .. 5, battle EXP / money / weapon Mastery / Stage Rank points / Special gauge gain x N (default 1)\n"
     "; map_reveal = 1: every Idolasphere floor shows its whole layout on the minimap / map when entered (default 0)\n"
     "; aspect: 16:9 (default, the game's), 21:9 / 32:9 ultrawide (wider 3D view, HUD and menus 16:9 in the middle), auto = the screen's shape\n"
     ";   ultrawide_fill = 0: full-screen 16:9 pictures / movies get black sides (default 1: a blurred, zoomed copy of the picture)\n"
     "; field_costume = 1: outside battle (field, dungeons, story scenes) party members wear their equipped costume (default 0: story clothes)\n"
-    "; resist_marker = 0: no resist shield over foes / in the target panel and no RESIST popup on resisted hits (default 1)\n"
-    "; weak_hint = 0: the battle skill list shows no WEAK next to skills a known foe weakness takes (default 1)\n"
-    "; all_difficulties = 0: Friendly / Lunatic stay locked until the game unlocks them (default 1: all five selectable)\n"
-    "; ko_revive = 0: members who fell stay at 0 HP after a battle (default 1: they get up with 1 HP once the battle is won or escaped)\n"
+    "; resist_marker = 1: resist shield over foes / in the target panel and a RESIST popup on resisted hits (default 0)\n"
+    "; weak_hint = 1: the battle skill list shows WEAK next to skills a known foe weakness takes (default 0)\n"
+    "; sp_from_actions = 1: the Special (SP) gauge also grows when a party member acts, not only when hit or dodging (default 0)\n"
+    "; damage_forecast = 1: the target panel's HP gauge blinks the part of the foe's HP the action would take (default 0)\n"
+    "; all_difficulties = 1: all five difficulties selectable (default 0: Friendly / Lunatic locked until the game unlocks them)\n"
+    "; ko_revive = 1: members who fell get up with 1 HP once a battle is won or escaped (default 0: they stay down)\n"
     "; upscaler: fsr1 (default: edge-adaptive upscale when res is below the window size) or bilinear\n"
     "; hdr = 1: HDR output on HDR screens (Windows HDR on; else SDR as before); hdr_paper_white: nits of normal white (default\n"
     ";   200); hdr_peak: the screen's brightest nits (0 = auto, from Windows)\n"
@@ -88,6 +91,8 @@ static const char k_default_settings[] =
     "; key_<button> = keyboard / mouse keys for a Switch button or stick direction, up to 3, comma separated (\"none\" = unbound):\n"
     ";   a b x y l r zl zr plus minus l3 r3 up down left right ls_up ls_down ls_left ls_right rs_up rs_down rs_left rs_right\n"
     ";   names: K, Return, Space, Left Shift, Keypad 4, F5..., Mouse1 (left) .. Mouse5, WheelUp, WheelDown (launcher: Game page)\n"
+    "; first_strike / guard_regen / autosave = 1: sure first action on downed symbols / guarding restores 10% HP + EP /\n"
+    ";   save to slot 20 after battles (all default 0). Gameplay changes the original game does not have default to off.\n"
     "; mouse_camera = 0: the mouse does not turn the camera (default 1: captured while the game has focus; F1 menu frees it);\n"
     ";   mouse_sensitivity: 0.2 .. 3.0 (default 1.0); mouse_invert_y = 1 inverts up / down\n"
     "; font_hd = 0: the game's own glyph sheets (default 1: text sharpened 4x for high resolutions)\n"

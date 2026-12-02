@@ -10,7 +10,9 @@ Usage: camphd.py <data> <esrgan dir> [work dir] [pack] [subdir]  (pack: a name i
 Env (s113, issue #9: characters stayed soft with realesr-animevideov3): CAMPHD_MODEL=anime (realesrgan-x4plus-anime =
 RealESRGAN_x4plus_anime_6B at 4x, then Lanczos to 3x: sharper line art), CAMPHD_CRF (VP9 quality, default 24; lower =
 more bitrate), CAMPHD_OUT (output folder instead of <data>/movie_hd/<subdir>), CAMPHD_ONLY (comma separated movie
-names), CAMPHD_REDO=1 (replace files that exist)."""
+names), CAMPHD_REDO=1 (replace files that exist).
+CAMPHD_MODEL=janai (s133, user pick after the m07 pilot): AnimeJaNai HD V3.1 2x + Lanczos + back-projection, see
+janai_bp.py; needs CAMPHD_JANAI_PY (a Python with onnxruntime-directml) and CAMPHD_JANAI_MODEL (the .onnx)."""
 import os
 import shutil
 import subprocess
@@ -76,7 +78,10 @@ def main(data, esrgan_dir, work=None, pack="pack_049_movie_camp.cpk", sub="camp"
                 os.makedirs(d)
             subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", ivf, "-fps_mode", "passthrough",
                             os.path.join(lo, "%04d.png")], check=True)
-            if model == "anime":  # 4x anime model; the encoder below scales to 3x
+            if model == "janai":  # AnimeJaNai 2x + Lanczos to 4K + back-projection (janai_bp.py), s133
+                subprocess.run([os.environ["CAMPHD_JANAI_PY"], os.path.join(here, "janai_bp.py"),
+                                os.environ["CAMPHD_JANAI_MODEL"], lo, hi], check=True)
+            elif model == "anime":  # 4x anime model; the encoder below scales to 3x
                 subprocess.run([os.path.join(esrgan_dir, "realesrgan-ncnn-vulkan.exe"), "-i", lo, "-o", hi,
                                "-n", "realesrgan-x4plus-anime", "-s", "4", "-f", "png"], check=True, capture_output=True)
             else:

@@ -366,13 +366,27 @@ def main():
     shaderc = os.path.join(a.install, "shaderc", "NxShader.dll")
     if not os.path.exists(shaderc) and os.path.exists(os.path.join(data, "shaderc", "NxShader.dll")):
         shaderc = os.path.join(data, "shaderc", "NxShader.dll")  # a source build: <data>/shaderc, where tms also looks
-    # a step is redone when its marker is missing or older than its tool (an update re-runs only what changed)
+    # a step is redone when its marker is missing or its tools' contents changed (an update re-runs only what changed).
+    # Contents, not dates: an install set up after a newer ZIP was built would pass a date check and skip the redo.
+    def deps_hash(deps):
+        return ",".join(sha256(d) if os.path.isfile(d) else "-" for d in deps)
     def done(step, *deps):
         m = os.path.join(data, "setup", step + ".done")
-        return os.path.exists(m) and all(os.path.getmtime(m) >= os.path.getmtime(d) for d in deps)
-    def mark(step):
+        if not os.path.exists(m):
+            return False
+        with open(m) as f:
+            lines = f.read().splitlines()
+        if len(lines) > 1 and lines[1].startswith("deps "):
+            return lines[1][5:] == deps_hash(deps)
+        ok = all(os.path.getmtime(m) >= os.path.getmtime(d) for d in deps)  # marker from 0.1.9.1 or older: date check
+        if ok:  # keep the result, store the contents from now on (same date: later steps' date checks still pass)
+            t = os.path.getmtime(m)
+            mark(step, *deps)
+            os.utime(m, (t, t))
+        return ok
+    def mark(step, *deps):
         with open(os.path.join(data, "setup", step + ".done"), "w") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S\n") + "deps " + deps_hash(deps) + "\n")
     t0 = time.time()
 
     if a.nsp and not done("extract"):
@@ -399,13 +413,13 @@ def main():
     if not done("link", os.path.join(TOOLS, "recomp", "link.py")):
         say("STEP", 3, 6, "Linking the game modules")
         run([py, os.path.join(TOOLS, "recomp", "link.py"), os.path.join(data, "exefs"), os.path.join(data, "link")], "link")
-        mark("link")
+        mark("link", os.path.join(TOOLS, "recomp", "link.py"))
 
     lifter = [os.path.join(TOOLS, "recomp", f) for f in ("lift.py", "a32.py", "vfp.py", "names.txt")]
     if not done("lift", os.path.join(data, "setup", "link.done"), *lifter):
         say("STEP", 4, 6, "Translating the game code to C")
         run([py, lifter[0], os.path.join(data, "link"), os.path.join(data, "gen")], "lift")
-        mark("lift")
+        mark("lift", os.path.join(data, "setup", "link.done"), *lifter)
 
     if LINUX:
         say("STEP", 5, 6, "Compiling the game code (game.so)")
@@ -433,7 +447,7 @@ def main():
         if not shutil.which("dotnet") and not os.path.exists(os.path.join(os.path.dirname(shaderc), "libhostfxr.so" if LINUX else "hostfxr.dll")):
             fail("the .NET runtime is not installed (needed for the shader translator, see README)")
         run([py, os.path.join(TOOLS, "shaderscan", "shaderscan.py"), data, "--dll", shaderc, "--set-aside"], "shader scan")
-        mark("shaders")
+        mark("shaders", shaderc, os.path.join(TOOLS, "shaderscan", "shaderscan.py"))
 
     if a.dlss:
         say("STEP", 6, 6, "Downloading NVIDIA DLSS")

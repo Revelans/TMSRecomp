@@ -8,7 +8,15 @@
 //   push constants: int src w, src h, dst w, dst h, subtitle x, y, w, h (w 0 = none); float paper white (nits),
 //   knee (nits), peak (nits); int mode (0: HDR10 = BT.2020 + PQ, 1: scRGB = linear BT.709, 1.0 = 80 nits);
 //   float itm (inverse tone mapping strength 0..1), float sat (extra saturation), int scene (binding 3 valid)
+//   int phase (0: coverage count, 1: global factor, 2: output), float dt (seconds since the last frame)
+//   set 0 binding 4: storage buffer uint[3] {covered samples, samples, global factor (float bits)}, shared by all frames
 //   local size 8 x 8
+// Global factor (12-02, user: HDR Max leaves an afterimage on fades / the Tokyo map / Tiki's screen): where a full-screen
+// picture or a fade covers the 3D scene, the scene mask still passed scattered pixels whose colour happened to match the
+// hidden scene, so they were lifted and the old scene showed through as a ghost. Phase 0 (one invocation per 16 x 16
+// pixels) counts samples whose mask is under 0.5; phase 1 (one invocation) turns the covered share into a target
+// 1 - smoothstep(0.3, 0.55, share) (0 without a scene snapshot): the factor drops to it at once and rises 2.5 / s; phase
+// 2 multiplies itm and sat by it. All on the GPU in the same frame (no readback delay).
 // Per pixel: bilinear sample (any src -> dst size), subtitle over it (out = o + c (1 - o.a)), lin = c^2.2 (the 2.2
 // display the game was made for). Scene mask (s121): where the final pixel equals the snapshot through the game's gamma
 // (pow 1/2.2) no UI was drawn: w = 1 - smoothstep(0.02, 0.07, max |c - snap^(1/2.2)|), times (1 - subtitle alpha).
@@ -47,7 +55,7 @@ static class Hdr
         var tBuf = m.TypeStruct(true, tArr);
         var pBuf = m.TypePointer(StorageClass.StorageBuffer, tBuf);
         var pBufU = m.TypePointer(StorageClass.StorageBuffer, tU);
-        var tPc = m.TypeStruct(true, tI, tI, tI, tI, tI, tI, tI, tI, tF, tF, tF, tI, tF, tF, tI);
+        var tPc = m.TypeStruct(true, tI, tI, tI, tI, tI, tI, tI, tI, tF, tF, tF, tI, tF, tF, tI, tI, tF);
         var pPc = m.TypePointer(StorageClass.PushConstant, tPc);
         var pPcI = m.TypePointer(StorageClass.PushConstant, tI);
         var pPcF = m.TypePointer(StorageClass.PushConstant, tF);
@@ -74,8 +82,11 @@ static class Hdr
         m.Decorate(buf, Decoration.NonWritable);
         m.Decorate(gid, Decoration.BuiltIn, (LiteralInteger)(int)BuiltIn.GlobalInvocationId);
         m.Decorate(tPc, Decoration.Block);
-        for (int k = 0; k < 15; k++) m.MemberDecorate(tPc, k, Decoration.Offset, (LiteralInteger)(4 * k));
-        foreach (var v in new[] { src, scn, dst, buf, pc, gid }) m.AddGlobalVariable(v);
+        for (int k = 0; k < 17; k++) m.MemberDecorate(tPc, k, Decoration.Offset, (LiteralInteger)(4 * k));
+        var gbuf = m.Variable(pBuf, StorageClass.StorageBuffer);
+        m.Decorate(gbuf, Decoration.DescriptorSet, (LiteralInteger)0);
+        m.Decorate(gbuf, Decoration.Binding, (LiteralInteger)4);
+        foreach (var v in new[] { src, scn, dst, buf, pc, gid, gbuf }) m.AddGlobalVariable(v);
 
         var fc = new Dictionary<float, Instruction>();
         Instruction F(float x) => fc.TryGetValue(x, out var c) ? c : fc[x] = m.Constant(tF, x);
@@ -102,14 +113,48 @@ static class Hdr
         var bx = Pc(4); var by = Pc(5); var bw = Pc(6); var bh = Pc(7);
         var paper = PcF(8); var knee = PcF(9); var peak = PcF(10); var mode = Pc(11);
         var itm = PcF(12); var sat = PcF(13); var hasScene = m.INotEqual(tB, Pc(14), I(0));
+        var phase = Pc(15); var dt = PcF(16);
+        Instruction G(int k) => m.AccessChain(pBufU, gbuf, I(0), I(k));
+        var uScope = m.Constant(tU, 1u);  // Device
+        var uSem = m.Constant(tU, 0u);    // relaxed
         var id3 = m.Load(tU3, gid);
-        var x = m.Bitcast(tI, m.CompositeExtract(tU, id3, 0));
-        var y = m.Bitcast(tI, m.CompositeExtract(tU, id3, 1));
+        var gx = m.Bitcast(tI, m.CompositeExtract(tU, id3, 0));
+        var gy = m.Bitcast(tI, m.CompositeExtract(tU, id3, 1));
+        var end = m.Label();
+        var p1 = m.Label();
+        var rest = m.Label();
+        var isP1 = m.IEqual(tB, phase, I(1));  // conditions before OpSelectionMerge (it must be second-to-last)
+        m.SelectionMerge(end, SelectionControlMask.MaskNone);
+        m.BranchConditional(isP1, p1, rest);
+        // phase 1: one invocation turns the count into the global factor and clears the count
+        m.AddLabel(p1);
+        var p1body = m.Label();
+        var p1end = m.Label();
+        var first = m.LogicalAnd(tB, m.IEqual(tB, gx, I(0)), m.IEqual(tB, gy, I(0)));
+        m.SelectionMerge(p1end, SelectionControlMask.MaskNone);
+        m.BranchConditional(first, p1body, p1end);
+        m.AddLabel(p1body);
+        var cov = m.ConvertUToF(tF, m.Load(tU, G(0)));
+        var tot = m.GlslFMax(tF, m.ConvertUToF(tF, m.Load(tU, G(1))), F(1f));
+        var gPrev = m.GlslFClamp(tF, m.Bitcast(tF, m.Load(tU, G(2))), F(0f), F(1f));
+        var target = m.Select(tF, hasScene, Sub(F(1f), m.GlslSmoothStep(tF, F(0.3f), F(0.55f), Div(cov, tot))), F(0f));
+        var gNew = m.GlslFClamp(tF, m.GlslFMin(tF, target, Add(gPrev, Mul(m.GlslFClamp(tF, dt, F(0f), F(0.1f)), F(2.5f)))), F(0f), F(1f));
+        m.Store(G(2), m.Bitcast(tU, gNew));
+        m.Store(G(0), m.Constant(tU, 0u));
+        m.Store(G(1), m.Constant(tU, 0u));
+        m.Branch(p1end);
+        m.AddLabel(p1end);
+        m.Branch(end);
+        // phases 0 and 2: phase 0 runs one invocation per 16 x 16 pixels (pixel 8, 8 of each block)
+        m.AddLabel(rest);
+        var isP0 = m.IEqual(tB, phase, I(0));
+        var x = m.Select(tI, isP0, m.IAdd(tI, m.IMul(tI, gx, I(16)), I(8)), gx);
+        var y = m.Select(tI, isP0, m.IAdd(tI, m.IMul(tI, gy, I(16)), I(8)), gy);
         var inside = m.LogicalAnd(tB, m.SLessThan(tB, x, dw), m.SLessThan(tB, y, dh));
         var body = m.Label();
-        var end = m.Label();
-        m.SelectionMerge(end, SelectionControlMask.MaskNone);
-        m.BranchConditional(inside, body, end);
+        var restEnd = m.Label();
+        m.SelectionMerge(restEnd, SelectionControlMask.MaskNone);
+        m.BranchConditional(inside, body, restEnd);
         m.AddLabel(body);
 
         // bilinear sample of the game's frame
@@ -138,6 +183,21 @@ static class Hdr
         var dv = m.GlslFAbs(tV3, m.FSub(tV3, c, sg));
         var dmax = m.GlslFMax(tF, m.GlslFMax(tF, m.CompositeExtract(tF, dv, 0), m.CompositeExtract(tF, dv, 1)), m.CompositeExtract(tF, dv, 2));
         var wScene = m.Select(tF, hasScene, Sub(F(1f), m.GlslSmoothStep(tF, F(0.02f), F(0.07f), dmax)), F(0f));
+        var p0 = m.Label();
+        var p2 = m.Label();
+        var bodyEnd = m.Label();
+        m.SelectionMerge(bodyEnd, SelectionControlMask.MaskNone);
+        m.BranchConditional(isP0, p0, p2);
+        // phase 0: count this sample (covered = the mask says not the 3D scene)
+        m.AddLabel(p0);
+        m.AtomicIAdd(tU, G(1), uScope, uSem, m.Constant(tU, 1u));
+        m.AtomicIAdd(tU, G(0), uScope, uSem, m.Select(tU, m.FOrdLessThan(tB, wScene, F(0.5f)), m.Constant(tU, 1u), m.Constant(tU, 0u)));
+        m.Branch(bodyEnd);
+        // phase 2: the output pixel; boost and colour scaled by the global factor
+        m.AddLabel(p2);
+        var gk = m.GlslFClamp(tF, m.Bitcast(tF, m.Load(tU, G(2))), F(0f), F(1f));
+        itm = Mul(itm, gk);
+        sat = Mul(sat, gk);
 
         // subtitle bitmap over it (premultiplied); outside its rectangle o.a = 0
         var lx = m.ISub(tI, x, bx);
@@ -185,6 +245,10 @@ static class Hdr
 
         var outv = m.CompositeConstruct(tV4, m.CompositeExtract(tF, res, 0), m.CompositeExtract(tF, res, 1), m.CompositeExtract(tF, res, 2), F(1f));
         m.ImageWrite(m.Load(tDst, dst), m.CompositeConstruct(tI2, x, y), outv, ImageOperandsMask.MaskNone);
+        m.Branch(bodyEnd);
+        m.AddLabel(bodyEnd);
+        m.Branch(restEnd);
+        m.AddLabel(restEnd);
         m.Branch(end);
         m.AddLabel(end);
         m.Return();

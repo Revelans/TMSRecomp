@@ -3,8 +3,10 @@
 // Hooked at the nn:: API level (the SDK's IPC clients behind them are never reached).
 #include "plat.h"
 #include <algorithm>
+#include <array>
 
 #include <ctime>
+#include <functional>
 #include <future>
 #include <map>
 #include <set>
@@ -314,7 +316,7 @@ static void item_cap_poll() {
         table = t;
         for (int i = 0; i < 256; i++) orig[i] = (uint8_t)ld8(table + i * 0x2c + 0x22);
     }
-    const bool on = !getenv("NX_ITEM_MAX99") || atoi(getenv("NX_ITEM_MAX99")) != 0;
+    const bool on = getenv("NX_ITEM_MAX99") && atoi(getenv("NX_ITEM_MAX99")) != 0;
     if ((int)on == applied) return;
     for (int i = 0; i < 256; i++)
         if (orig[i]) st8(table + i * 0x2c + 0x22, on ? 99 : orig[i]);
@@ -426,6 +428,8 @@ HLE_FN(btl_force_mastery, "btl_force_mastery") {
 // (user 11-06). During the wait the whole tree steps on 30 Hz ticks.
 static uint32_t g_btl_state;
 static int g_retry_phase = 0;  // battle retry prompt: 0 none, 1 dialog up, 2 answered
+static bool g_retry_hold = false;  // a lost battle waits for the prompt (phase 0): the game's dim / GAME OVER / fade are held already
+static bool retry_holding() { return g_retry_phase == 1 || g_retry_hold; }
 static int g_retries = 0;  // battles restarted (debug NX_RETRY_TEST: party at 1 HP before the first retry, enemies after)
 static bool g_battle_lost = false;  // the last battle ended in a wipe (ko_revive skips it); cleared at each battle opening
 HLE_FN(btl_seq_update, "btl_seq_update") {
@@ -499,7 +503,7 @@ static uint32_t g_scene_last = 0, g_scene_battle = 0;
 static std::vector<uint8_t> g_retry_data;
 static uint8_t g_retry_req[0x20];
 static uint32_t g_retry_base = 0;
-static bool retry_on() { return !getenv("NX_BATTLE_RETRY") || atoi(getenv("NX_BATTLE_RETRY")) != 0; }
+static bool retry_on() { return getenv("NX_BATTLE_RETRY") && atoi(getenv("NX_BATTLE_RETRY")) != 0; }
 static void retry_snapshot() {
     const uint32_t gd = ld32(ld32(0x9ef37c)), rq = ld32(0x9ef778);
     g_scene_battle = g_scene_last;
@@ -540,14 +544,17 @@ HLE_FN(btl_task_end, "btl_task_end") {
     if (lost && g_retry_phase < 2 && retry_on() && !g_retry_data.empty()) {
         const Cpu keep = *c;
         static uint64_t lost_ms = 0;
-        if (g_retry_phase == 0 && !lost_ms) lost_ms = ms_now();
-        if (g_retry_phase == 0 && ms_now() - lost_ms < 1500) { *c = keep; c->r[0] = call_unhooked(c, "btl_task_end", {task}); return; }
+        if (g_retry_phase == 0 && !lost_ms) lost_ms = ms_now(), g_retry_hold = true, log("retry: loss seen, holding the game-over fade");
+        // debug NX_RETRY_DELAY=ms (default 1500): a longer wait lets the loss script reach its FadeOut first (Gangrel, USER 12-02)
+        static const int64_t delay = getenv("NX_RETRY_DELAY") ? atoi(getenv("NX_RETRY_DELAY")) : 1500;
+        if (g_retry_phase == 0 && ms_now() - lost_ms < delay) { *c = keep; c->r[0] = call_unhooked(c, "btl_task_end", {task}); return; }
         if (g_retry_phase == 0) {
             lost_ms = 0;
             g_retry_dlg = gcall(c, 0x246a20, {1});
             if (g_retry_dlg) gcall(c, 0x2400d0, {g_retry_dlg, 2, guest_text(c, "Retry the battle?")});
             if (g_retry_dlg) st32(g_retry_dlg + 0x34, 0), play_se(c, SE_SM_SELECT);  // cursor on Yes; ShowDialogBox's sound
             g_retry_phase = g_retry_dlg ? 1 : 2;
+            if (!g_retry_dlg) g_retry_hold = false;
             log("retry: prompt %08x", g_retry_dlg);
         } else {
             const bool ok = gcall(c, 0x25c970, {PAD_OK}) != 0, cancel = gcall(c, 0x25c970, {PAD_CANCEL}) != 0;
@@ -556,7 +563,7 @@ HLE_FN(btl_task_end, "btl_task_end") {
                 g_retry_armed = ok && ret == 0;
                 play_se(c, ok ? SE_SY_DECIED : SE_SY_CANSEL);
                 gcall(c, ld32(ld32(g_retry_dlg) + 0x1c), {g_retry_dlg});
-                g_retry_phase = 2;
+                g_retry_phase = 2, g_retry_hold = false;
                 log("retry: answer %s (choice %u)", g_retry_armed ? "retry" : "give up", ret);
             }
         }
@@ -565,24 +572,25 @@ HLE_FN(btl_task_end, "btl_task_end") {
     }
     c->r[0] = call_unhooked(c, "btl_task_end", {task});
 }
-// While the prompt is up, btl_game_over.lua's GameOver() (map colour / light to 0.3, then the GAME OVER sprite that ends black and
+// From the loss until the answer (USER 12-02: Gangrel's loss script faded to black during the 1.5 s wait, the prompt was
+// under it), btl_game_over.lua's GameOver() (map colour / light to 0.3, then the GAME OVER sprite that ends black and
 // covers the dialog) runs without those effects. Lua C functions: (lua_State*) -> number of results.
 HLE_FN(lua_btlSetMapColorScale, "lua_btlSetMapColorScale") {
-    if (g_retry_phase == 1) { c->r[0] = 0; return; }
+    if (retry_holding()) { c->r[0] = 0; return; }
     c->r[0] = call_unhooked(c, "lua_btlSetMapColorScale", {c->r[0]});
 }
 HLE_FN(lua_btlSetMapLightScale, "lua_btlSetMapLightScale") {
-    if (g_retry_phase == 1) { c->r[0] = 0; return; }
+    if (retry_holding()) { c->r[0] = 0; return; }
     c->r[0] = call_unhooked(c, "lua_btlSetMapLightScale", {c->r[0]});
 }
 HLE_FN(lua_btlPlaySpriteAnim, "lua_btlPlaySpriteAnim") {
-    if (g_retry_phase == 1) { log("retry: GAME OVER sprite skipped (prompt up)"); c->r[0] = 0; return; }
+    if (retry_holding()) { log("retry: GAME OVER sprite skipped (prompt up)"); c->r[0] = 0; return; }
     c->r[0] = call_unhooked(c, "lua_btlPlaySpriteAnim", {c->r[0]});
 }
 HLE_FN(screen_fade, "screen_fade") {
     if (getenv("NX_RETRY_LOG")) log("retry: screen_fade(%u, %u, %08x, %u) lr %08x phase %d", c->r[0], c->r[1], c->r[2], c->r[3], c->r[14], g_retry_phase);
     // the loss sequence's FadeOut(BLACK, 20) (Lua fade 0x2d02d4, right after the GAME OVER sprite) would hide the prompt
-    if (g_retry_phase == 1) { log("retry: fade skipped (prompt up)"); return; }
+    if (retry_holding()) { log("retry: fade skipped (prompt up)"); return; }
     c->r[0] = call_unhooked(c, "screen_fade", {c->r[0], c->r[1], c->r[2], c->r[3]});
 }
 HLE_FN(scene_change, "scene_change") {
@@ -590,7 +598,7 @@ HLE_FN(scene_change, "scene_change") {
     const uint32_t lr = c->r[14];
     log("scene: change to %#x (lr %08x)", id, lr);
     const bool armed = g_retry_armed;
-    g_retry_armed = false, g_retry_phase = 0;
+    g_retry_armed = false, g_retry_phase = 0, g_retry_hold = false;
     if (id == 0x25 && armed && lr >= 0x2909c8 && lr < 0x290b20 && !g_retry_data.empty() && g_scene_battle &&
         ld32(ld32(0x9ef37c)) + 0x10 == g_retry_base) {  // same game data block as at the snapshot
         memcpy(GPTR(g_retry_base), g_retry_data.data(), g_retry_data.size());
@@ -674,7 +682,7 @@ static void levels_snapshot() {
 // a Sub Cast member swapped in mid-battle would come back alive). Record +0x52 = 1 for the KO'd member in the user's 11-21
 // autosave (Touma, HP 0; 0 for the others): cleared with the HP. field: the first field step after the battle (escapes too).
 static void ko_revive(bool field) {
-    if (getenv("NX_KO_REVIVE") && !atoi(getenv("NX_KO_REVIVE"))) return;
+    if (!getenv("NX_KO_REVIVE") || !atoi(getenv("NX_KO_REVIVE"))) return;
     if (g_battle_lost || (!field && g_btl_state < 0xd)) return;
     for (int k = 0; k < (int)PARTY_MAX; k++) {
         const uint32_t r = party_rec(k);
@@ -686,7 +694,7 @@ static void ko_revive(bool field) {
     }
 }
 static void levelup_refill() {
-    if (getenv("NX_LEVELUP_REFILL") && !atoi(getenv("NX_LEVELUP_REFILL"))) return;
+    if (!getenv("NX_LEVELUP_REFILL") || !atoi(getenv("NX_LEVELUP_REFILL"))) return;
     for (int k = 0; k < (int)PARTY_MAX; k++) {
         const uint32_t r = party_rec(k);
         if (!r) return;
@@ -708,7 +716,7 @@ static void autosave_try(Cpu* c) {
     ko_revive(true);
     levelup_refill();
     g_levelup_armed = false;
-    if (getenv("NX_AUTOSAVE") && !atoi(getenv("NX_AUTOSAVE"))) return;
+    if (!getenv("NX_AUTOSAVE") || !atoi(getenv("NX_AUTOSAVE"))) return;
     const uint32_t mgr = ld32(0x9ef5fc);  // save manager (static 0x9f3d38): +4 buffer, +0xc state, +0x2c busy
     if (!mgr || ld32(mgr + 4) || ld32(mgr + 0x2c)) { log("autosave: skipped (a save is running)"); return; }
     const Cpu keep = *c;  // probe: leave the Cpu as found
@@ -748,7 +756,7 @@ HLE_FN(btl_apply_action, "btl_apply_action") {
     const uint32_t rec = c->r[1], actor = ld32(rec + 4);
     const uint16_t skill = ld16(rec + 0xc);
     const bool debug = getenv("NX_DEBUG_BATTLE") != nullptr;
-    const bool regen = skill == SKILL_GUARD && (!getenv("NX_GUARD_REGEN") || atoi(getenv("NX_GUARD_REGEN")) != 0);
+    const bool regen = skill == SKILL_GUARD && (getenv("NX_GUARD_REGEN") && atoi(getenv("NX_GUARD_REGEN")) != 0);
     c->r[0] = call_unhooked(c, "btl_apply_action", {c->r[0], c->r[1]});
     if (!debug && !regen) return;
     const Cpu keep = *c;
@@ -803,6 +811,43 @@ HLE_FN(btl_apply_action, "btl_apply_action") {
 static uint32_t rate_setting(const char* env) {
     const char* v = getenv(env);
     return v ? (uint32_t)std::clamp(atoi(v), 1, 5) : 1;
+}
+// SP gauge multiplier (setting sp_gauge_rate 1..5; user request 12-02): the Special gauge (btl +0x524, 0..300, 100 = 1 SP,
+// the star at the top right) only grows through btl_sp_add, whose four callers are gains (hit taken / dodge 0x306a24,
+// 0x306c04, 0x307278; +3 at 0x3078d4). Spending writes the gauge elsewhere, so only positive deltas are scaled.
+HLE_FN(btl_sp_add, "btl_sp_add") {
+    int32_t d = (int16_t)c->r[1];
+    const uint32_t k = rate_setting("NX_SP_GAUGE_RATE");
+    if (d > 0 && k > 1) d = std::min<int32_t>(d * (int32_t)k, 300);
+    const uint32_t btl = c->r[0], lr = c->r[14];
+    c->r[0] = call_unhooked(c, "btl_sp_add", {c->r[0], (uint32_t)d, c->r[2], c->r[3]});
+    static const bool debug = getenv("NX_DEBUG_BATTLE") != nullptr;
+    if (debug) log("battle: SP gauge %+d (x%u, lr %08x) -> %d / 300", d, k, lr, (int16_t)ld16(btl + 0x524));
+}
+// Stage Rank multiplier (setting stage_rank_rate 1..5; reddit request 12-02): every Stage Rank point gain (battles and
+// Lua AddResultParamFavorite, Topic / side events) reaches the characters through result_apply, which adds u16 params
+// +0x2e + 2 * member to the character record (+0x5c points in the rank, +0x58 rank, StageRankUpTable steps, rank 20 max;
+// the only other writer is the debug binding evtDbgSetKizunaPoint). Scaled right before it runs; a params block is
+// scaled once (the same block with the same scaled values is left alone).
+HLE_FN(result_apply, "result_apply") {
+    const uint32_t r = c->r[0], k = rate_setting("NX_STAGE_RANK_RATE");
+    static uint32_t last_r = 0;
+    static uint16_t last_v[7];
+    bool same = r == last_r;
+    for (int i = 0; i < 7; i++) same = same && ld16(r + 0x2e + 2 * i) == last_v[i];
+    if (k > 1 && !same) {
+        std::string m;
+        for (int i = 0; i < 7; i++) {
+            const uint32_t v = ld16(r + 0x2e + 2 * i);
+            if (!v) continue;
+            st16(r + 0x2e + 2 * i, (uint16_t)std::min<uint32_t>(v * k, 0xffff));
+            m += " " + std::to_string(i) + ":" + std::to_string(v) + "->" + std::to_string(ld16(r + 0x2e + 2 * i));
+        }
+        if (!m.empty()) log("result: stage rank points x%u%s", k, m.c_str());
+    }
+    last_r = r;
+    for (int i = 0; i < 7; i++) last_v[i] = ld16(r + 0x2e + 2 * i);
+    c->r[0] = call_unhooked(c, "result_apply", {r});
 }
 // Sub Cast EXP (setting sub_exp, default 1 = the game's rule; user request 11-20): btl_add_reward gives the enemy's EXP to
 // all seven members (its loop: party list **(lit 0x2cb4f8 + 0x2cb2f4) + 0x350c0, 0x360 per member, +0 character id 1..7;
@@ -885,7 +930,7 @@ HLE_FN(costume_default_row, "costume_default_row") {
 // 0x465dc0). Their readers set both first: the title menu (mirrors them into flags 0x55 / 0x56 for New Game), the Lua
 // checks, and the Settings page, whose difficulty row (10) also gets the full range Friendly .. Lunatic (the game: Easy ..
 // Hard, and locked at Lunatic once there). The system save keeps the bytes, as the game's own unlocks.
-static bool all_difficulties() { return !getenv("NX_ALL_DIFFICULTIES") || atoi(getenv("NX_ALL_DIFFICULTIES")) != 0; }
+static bool all_difficulties() { return getenv("NX_ALL_DIFFICULTIES") && atoi(getenv("NX_ALL_DIFFICULTIES")) != 0; }
 static void unlock_difficulties() {
     const uint32_t p = ld32(0x9ef37c), g = p ? ld32(p) : 0;
     if (!g || !all_difficulties()) return;
@@ -953,7 +998,7 @@ HLE_FN(btl_open_chance, "btl_open_chance") {
     g_autosave_armed = true;
     g_battle_lost = false;
     levels_snapshot();
-    const bool on = !getenv("NX_FIRST_STRIKE") || atoi(getenv("NX_FIRST_STRIKE")) != 0;  // the settings menu changes it
+    const bool on = getenv("NX_FIRST_STRIKE") && atoi(getenv("NX_FIRST_STRIKE")) != 0;  // the settings menu changes it
     int32_t r = (int32_t)call_unhooked(c, "btl_open_chance", {c->r[0], c->r[1], c->r[2]});
     if (const char* f = getenv("NX_OPEN_FORCE")) r = atoi(f);  // debug: force the opening roll (< ~10 surprise, >= ~90 first strike)
     if (getenv("NX_UW_ARM_BATTLE")) { _putenv("NX_UW_FRAME=0"); g_shot_request += 120; }  // debug: draw log + 120 frame shots from here
@@ -1111,10 +1156,23 @@ static std::vector<std::vector<uint32_t>> find_bytes(const std::vector<std::stri
 // The battle HELP bar is one line: ~122 English characters reach the screen edge (USER 11-20 screenshot cut "[Power 120, hit
 // 120%, one foe" off a 94-character text); the game's own longest line is 120. `room` = characters left of a 112 budget; the
 // suffix drops the target, then everything but the power, then itself to fit.
-static std::string skill_details(uint32_t rec, int room) {
+// Skill "+N" (user 12-02: "Zio" and "Zio +1" showed one text): N = the character's rank of the skill (slot byte 3, name
+// "＋%d" by 0x27f5fc). skill_copy 0x27f290 (r3 = N) adds N x step (+0x56) to one field picked by +0x54: 1 power (+0x22 and
+// +0x26), 2/3 +0x4e (passives, unit unknown: no note), 4 ailment chance +0x30, 5 EP cost +0xc (minus). `ranked` = skill help
+// (item help: items have no rank). The note goes before the closing ']' and is dropped first when the line is full.
+static std::string skill_details(uint32_t rec, int room, bool ranked = false) {
     uint32_t type = ld16(rec + 0x6), formula = ld16(rec + 0x20), power = ld16(rec + 0x22), hit = ld16(rec + 0x14),
              target = ld16(rec + 0x16);
     if (!rec) return "";
+    char rn[32] = "";
+    if (ranked) {
+        const uint32_t kind = ld16(rec + 0x54), step = ld16(rec + 0x56);
+        if (step && step < 100) {
+            if (kind == 1) snprintf(rn, sizeof rn, ", +%u per rank", step);
+            else if (kind == 4) snprintf(rn, sizeof rn, ", +%u%% per rank", step);
+            else if (kind == 5) snprintf(rn, sizeof rn, ", -%u EP per rank", step);
+        }
+    }
     // +0x30 ailment chance %, +0x32 ailment (StSkillTable: Poisma 60 / Poison Skewer 50; ids >= 8 enemy-only, unnamed)
     static const char* const ail_names[] = {"Poison", "Sleep", "Confuse", "Charm", "Seal", "Stun"};  // the game's own words
     const uint32_t ail_ch = ld16(rec + 0x30), ail = ld16(rec + 0x32);
@@ -1135,6 +1193,12 @@ static std::string skill_details(uint32_t rec, int room) {
         snprintf(b[1], sizeof b[1], " [%s]", ab + 2);
         b[2][0] = 0;
     } else return "";
+    if (*rn)
+        for (auto& x : b)
+            if (size_t n = strlen(x)) {
+                std::string s = std::string(x, n - 1) + rn + "]";
+                if ((int)s.size() <= room) return s;
+            }
     for (auto& x : b) if ((int)strlen(x) <= room) return x;
     return "";
 }
@@ -1152,7 +1216,7 @@ static uint16_t g_attack_power = 0;  // Attack's +0x22 before the patch
 static bool g_attack_patched = false;
 static void attack_session_patch(uint32_t table) {
     static bool done = false;
-    if (done || (getenv("NX_ATTACK_SESSION") && !atoi(getenv("NX_ATTACK_SESSION")))) return;
+    if (done || (!getenv("NX_ATTACK_SESSION") || !atoi(getenv("NX_ATTACK_SESSION")))) return;
     done = true;
     const uint32_t rec = table + 1 * 0x84;
     g_attack_power = ld16(rec + 0x22), g_attack_patched = true;
@@ -1186,8 +1250,13 @@ static void skill_help_update(Cpu* c) {
     static const std::string_view session_txt{" (Session won't occur.)", 23};
     static const char agi_c[] = "(Mag/Fire) Light attack.";
     static const std::string_view agi{agi_c, sizeof agi_c};  // with its terminator; every loaded copy
+    // Attack / ailment items (USER 12-02: "(Phys/Lance) Light attack." had no numbers): Common/ItemUseInfo.msbt, text i =
+    // ItemUseTable record i, whose u16 +0x20 is the skill the item uses (StSkillTable; formula 9 = item damage). Found by
+    // Pocket Tissue's text (SkillInfo.msbt has it too: only files under 900 texts); heal items (formula 4 / 5) keep their text.
+    static const char tissue_c[] = "Plain pocket tissue, soft to the touch. \nVery slightly restores HP.";
+    static const std::string_view tissue{tissue_c, sizeof tissue_c};
     static std::future<std::vector<std::vector<uint32_t>>> scan;
-    if (!scan.valid()) { scan = std::async(std::launch::async, [] { return find_bytes({session_txt, agi}); }); return; }
+    if (!scan.valid()) { scan = std::async(std::launch::async, [] { return find_bytes({session_txt, agi, tissue}); }); return; }
     if (scan.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { next_try = g_frame_no; return; }
     std::vector<std::vector<uint32_t>> found = scan.get();
     auto still = [](uint32_t a, std::string_view pat) { return !memcmp(GPTR(a), pat.data(), pat.size()); };  // found off-thread: recheck
@@ -1196,11 +1265,12 @@ static void skill_help_update(Cpu* c) {
     std::vector<uint32_t> hits;
     for (uint32_t a : found[1]) if (still(a, agi)) hits.push_back(a);
     if (hits.empty()) return;  // not loaded yet: a new scan on the next try
-    for (uint32_t txt : hits) {
+    // rebuild one loaded msbt (text hit txt) with suffix(i, text) appended to text i
+    auto extend = [&](uint32_t txt, const char* what, uint32_t max_n, const std::function<std::string(uint32_t, const std::string&)>& suffix) {
     uint32_t hdr = 0;
     for (uint32_t a = txt & ~3u; a > txt - 0x40000; a -= 4)
         if (!memcmp(GPTR(a), "MsgStdBn", 8)) { hdr = a; break; }
-    if (!hdr) continue;
+    if (!hdr) return;
     uint32_t off = hdr + 0x20, sec = 0, size = 0;
     for (uint32_t k = 0, nsec = ld16(hdr + 0xe); k < nsec; k++) {
         uint32_t sz = ld32(off + 4);
@@ -1208,19 +1278,19 @@ static void skill_help_update(Cpu* c) {
         off = (off + 0x10 + sz + 15) & ~15u;
     }
     uint32_t n = sec ? ld32(sec) : 0;
-    if (!n || n > 2000) continue;
+    if (!n || n > max_n) return;
     std::vector<std::string> texts(n);
     for (uint32_t i = 0; i < n; i++) {
         uint32_t a = sec + ld32(sec + 4 + 4 * i), e = sec + (i + 1 < n ? ld32(sec + 8 + 4 * i) : size);
         std::string t((const char*)GPTR(a), e - a);
         while (!t.empty() && t.back() == 0) t.pop_back();
-        if (i < 952 && !(i == 1 && g_attack_patched)) t += skill_details(table + i * 0x84, 112 - help_width(t));  // Attack: weapon power, not the record's
+        t += suffix(i, t);
         texts[i] = t + '\0';
     }
     size_t total = 0;
     for (auto& t : texts) total += t.size();
     uint32_t mem = gcall(c, 0x5a8720, {(uint32_t)total});  // the game's operator new
-    if (!mem) continue;
+    if (!mem) return;
     uint32_t p = mem;
     for (uint32_t i = 0; i < n; i++) {
         memcpy(GPTR(p), texts[i].data(), texts[i].size());
@@ -1228,8 +1298,23 @@ static void skill_help_update(Cpu* c) {
         p += (uint32_t)texts[i].size();
     }
     st32(sec - 0x10 + 4, p - sec);
-    log("skills: %u help texts extended (msbt %08x, text hit %08x, texts %08x, %zu bytes)", n, hdr, txt, mem, total);
-    }
+    log("skills: %u %s help texts extended (msbt %08x, text hit %08x, texts %08x, %zu bytes)", n, what, hdr, txt, mem, total);
+    };
+    for (uint32_t txt : hits)
+        extend(txt, "skill", 2000, [&](uint32_t i, const std::string& t) {  // Attack: weapon power, not the record's
+            return i < 952 && !(i == 1 && g_attack_patched) ? skill_details(table + i * 0x84, 112 - help_width(t), true) : std::string();
+        });
+    static const uint16_t k_item_skill[][2] = {{26, 448}, {27, 449}, {28, 450}, {29, 451}, {30, 452}, {31, 445}, {32, 446}, {33, 447},
+                                               {40, 453}, {41, 454}, {42, 455}, {43, 456}, {44, 457}, {105, 720}, {106, 721}};
+    int items = 0;
+    for (uint32_t txt : found[2])
+        if (still(txt, tissue))
+            items++, extend(txt, "item", 900, [&](uint32_t i, const std::string& t) {
+                for (auto& m : k_item_skill)
+                    if (m[0] == i) return skill_details(table + m[1] * 0x84, 112 - help_width(t));
+                return std::string();
+            });
+    if (!items) log("skills: item help texts not found (no attack item numbers)");
     done = true;
 }
 
@@ -1812,7 +1897,7 @@ struct ResistSprites {
     }
 };
 // setting resist_marker (default 1): resist marker, target panel resist icon and RESIST popup
-static bool resist_marker_on() { return !getenv("NX_RESIST_MARKER") || atoi(getenv("NX_RESIST_MARKER")) != 0; }
+static bool resist_marker_on() { return getenv("NX_RESIST_MARKER") && atoi(getenv("NX_RESIST_MARKER")) != 0; }
 static bool resist_mark(Cpu* c, uint32_t unit, uint16_t counter) {
     const uint16_t id = ld16(unit + 0xac8);  // highlighted skill id, 0 = none
     const uint32_t table = ld32(ld32(0x9ef4c4));  // skill table; record = table + 0xc + id * 0x84 (0x27f280)
@@ -1834,7 +1919,224 @@ static bool resist_mark(Cpu* c, uint32_t unit, uint16_t counter) {
 // Target panel affinity icon (user 11-24): the disc left of the target's name, (panel, x, y, kind, [sp] ?) with kind =
 // the affinity value as the panel decided it (0xffff unknown): 0-2 green disc + "!", 3-6 the plain star disc, 7-9 red
 // disc + Nu / Rp / Dr. A resist (4-6) is drawn as kind 0 with the "!" records showing the shield (ResistSprites).
+// ------------------------------------------------------------------------------------------------ damage forecast
+// Damage forecast (setting damage_forecast, default 0; user list 12-02 item g, FFR style): while a foe is targeted, the
+// HP gauge of its target panel blinks the part the action would take. The number is the game's own: btl_resolve
+// (0x2b8bc8, the whole action resolve: accuracy, affinity, buffs, charge, passives, difficulty) runs as a what-if into
+// result slot 0, with every battle RNG roll pinned to "hit, no critical, no extra effect, middle damage variance", and the
+// memory it writes is put back afterwards: the battle object (RNG state, result slots, mastery and miss counters) and
+// every unit with its data record (weakness-seen bits, status flags). btl_resolve's own outside effects are the ones it
+// skips for the arguments given (as in the game's real calls, logged by btl_resolve). NX_FORECAST_AUDIT=1 (debug) diffs all
+// guest memory around a forecast to find writes outside those blocks.
+static thread_local bool g_forecasting;
+static bool forecast_on() { return getenv("NX_DAMAGE_FORECAST") && atoi(getenv("NX_DAMAGE_FORECAST")) != 0; }
+HLE_FN(btl_rand, "btl_rand") {  // (n) -> 0..n-1: every roll is "rand < chance -> it happens"; the accuracy roll (lr 0x2b9874) hits
+    if (g_forecasting) { c->r[0] = c->r[14] == 0x2b9874 || c->r[0] == 0 ? 0 : c->r[0] - 1; return; }
+    c->r[0] = call_unhooked(c, "btl_rand", {c->r[0]});
+}
+HLE_FN(btl_randf, "btl_randf") {  // (s0 x) -> s0 0..x, rolls compared as "< chance"
+    if (g_forecasting) { c->vr.f[0] *= 0.9999f; return; }
+    c->r[0] = call_unhooked(c, "btl_randf", {c->r[0]});
+}
+HLE_FN(rng_next, "rng_next") {  // the damage variance (0x29e0e4, lr 0x29e230) takes the middle of the range
+    if (g_forecasting && c->r[14] == 0x29e230) { c->r[0] = 0x3fffffff; return; }
+    c->r[0] = call_unhooked(c, "rng_next", {c->r[0], c->r[1]});
+}
+static uint32_t unit_data(Cpu* c, uint32_t unit) {  // the unit's data record (virtual +0x14c): HP +0xc, max HP +0x10
+    const Cpu keep = *c;
+    const uint32_t d = gcall(c, ld32(ld32(unit) + 0x14c), {unit});
+    *c = keep;
+    return d;
+}
+static constexpr uint32_t k_btl_size = 0x19800, k_unit_size = 0xc00, k_data_size = 0x200;
+// Result slot = btl +0x2134 + slot * 0x2dc: +0x10 flags, +0x18 HP damage (negative = heal). Arguments [sp] .. [sp+0x18]: rank,
+// slot, ?, what-if, ?, ?, weapon. The game itself calls it with [sp+0xc] = 1 while a target is picked (Session line-up
+// preview): no Mastery, no weakness reveal, no status use; the forecast passes the same.
+struct ForecastResult { int32_t hp = 0; uint32_t flags = 0; bool ok = false; };
+// The game's own what-if calls' arguments by (actor << 16 | skill): rank [sp] and weapon [sp+0x18] as the game picked them;
+// [7] = the battle object they belong to
+static std::map<uint32_t, std::array<uint32_t, 8>> g_sim_args;
+static ForecastResult forecast_resolve(Cpu* c, uint32_t btl, uint32_t actor, uint32_t target, uint16_t skill) {
+    struct Block { uint32_t addr; std::vector<uint8_t> bytes; };
+    std::vector<Block> keep;
+    auto save = [&](uint32_t a, uint32_t n) { keep.push_back({a, std::vector<uint8_t>(GPTR(a), GPTR(a) + n)}); };
+    save(btl, k_btl_size);
+    for (uint32_t i = 0; i < 16; i++) {
+        const uint32_t u = ld32(btl + 0xd8 + 4 * i);
+        if (!u) continue;
+        save(u, k_unit_size);
+        const uint32_t d = unit_data(c, u);
+        if (d && (d < u || d >= u + k_unit_size)) save(d, k_data_size);
+    }
+    const Cpu regs = *c;
+    c->r[13] = (c->r[13] - 0x40) & ~7u;
+    const uint32_t sp = c->r[13];
+    uint32_t args[7] = {0, 0, 0, 1, 0, 0, 0};  // [sp+0xc] = 1: the game's own what-if mode (see btl_resolve)
+    if (const auto it = g_sim_args.find(actor << 16 | skill); it != g_sim_args.end() && it->second[7] == btl)
+        memcpy(args, it->second.data(), sizeof args);
+    args[1] = 0;  // result slot 0
+    for (int i = 0; i < 7; i++) st32(sp + 4 * i, args[i]);
+    g_forecasting = true;
+    const uint32_t ret = gcall(c, 0x2b8bc8, {btl, actor, target, skill});
+    g_forecasting = false;
+    ForecastResult r;
+    r.hp = (int32_t)ld32(btl + 0x214c), r.flags = ld32(btl + 0x2144), r.ok = ret != 0;
+    *c = regs;
+    for (auto it = keep.rbegin(); it != keep.rend(); ++it) memcpy(GPTR(it->addr), it->bytes.data(), it->bytes.size());
+    return r;
+}
+#ifdef _WIN32
+// NX_FORECAST_AUDIT (debug): the guest pages written while one forecast runs (write watch over the guest reservation,
+// reset first: the texture upload checks may miss changes in that run), then the same for an idle stretch of the same
+// length (other threads). Logs the pages outside the saved blocks.
+static std::vector<uint32_t> watch_pages(bool reset_after) {
+    static std::vector<PVOID> buf(1 << 20);
+    ULONG_PTR n = buf.size();
+    DWORD gran = 0;
+    std::vector<uint32_t> r;
+    if (GetWriteWatch(reset_after ? WRITE_WATCH_FLAG_RESET : 0, (PVOID)GUEST_BASE, 0x100000000ull, buf.data(), &n, &gran) == 0)
+        for (ULONG_PTR i = 0; i < n; i++) r.push_back((uint32_t)((uint8_t*)buf[i] - (uint8_t*)GUEST_BASE));
+    return r;
+}
+#endif
+// The target panel (btl_target_aff_icon draws all of it): +0x10 = the game's heal preview (0x29f500, heals only), drawn as
+// a blinking stretch of the HP gauge from HP to HP + preview. For a forecast the HP read by the draw is lowered by the
+// damage and the preview set to it, so the stretch that blinks is the part the hit takes; both are put back after.
+struct ForecastBar {
+    uint32_t data = 0, hp = 0, panel = 0, preview = 0;
+    ForecastBar(Cpu* c, uint32_t p) {
+        if (!forecast_on() || ld32(p + 0x10) != 0) return;
+        const uint32_t btl = ld32(ld32(0x9ef428));
+        const int target = (int16_t)ld16(p + 0x20);
+        const uint16_t skill = ld16(p + 0x22);
+        if (!btl || target < 0 || target > 15 || !skill) return;
+        const uint32_t actor = ld32(btl + 0x5d8), tu = ld32(btl + 0xd8 + 4 * target);
+        if (actor > 15 || !tu || !ld32(btl + 0xd8 + 4 * actor)) return;
+        const uint32_t d = unit_data(c, tu);
+        if (!d) return;
+        // one what-if per (actor, target, skill, HP); again every 30 draws for buffs and other changes
+        struct Entry { uint64_t key; int32_t hp; uint32_t age; };
+        static Entry cache[16];
+        const auto sim = g_sim_args.find(actor << 16 | skill);
+        const uint64_t key = (uint64_t)actor << 56 | (uint64_t)skill << 40 | ld32(d + 0xc) |
+                             (uint64_t)(sim == g_sim_args.end() || sim->second[7] != btl ? 0xff : sim->second[0] & 0xff) << 32;
+        Entry& e = cache[target];
+        if (e.key != key || ++e.age >= 30) {
+            static const bool audit = getenv("NX_FORECAST_AUDIT") != nullptr;
+            static int audits = 0;
+#ifdef _WIN32
+            const bool watch = audit && audits < 4;
+            // the first audit compares against a copy of all writable guest memory, later ones against the pages the
+            // previous audit saw written
+            static std::vector<std::pair<uint32_t, std::vector<uint8_t>>> pages;
+            if (watch) {
+                if (pages.empty()) {
+                    MEMORY_BASIC_INFORMATION mi;
+                    for (uint8_t* q = (uint8_t*)GUEST_BASE; q < (uint8_t*)GUEST_BASE + 0x100000000ull && VirtualQuery(q, &mi, sizeof mi);
+                         q = (uint8_t*)mi.BaseAddress + mi.RegionSize)
+                        if (mi.State == MEM_COMMIT && (mi.Protect & PAGE_READWRITE) && !(mi.Protect & PAGE_GUARD))
+                            for (uint8_t* pg = (uint8_t*)mi.BaseAddress; pg < (uint8_t*)mi.BaseAddress + mi.RegionSize; pg += 0x1000)
+                                pages.push_back({(uint32_t)(pg - (uint8_t*)GUEST_BASE), std::vector<uint8_t>(pg, pg + 0x1000)});
+                } else
+                    for (auto& [pg, before] : pages) memcpy(before.data(), GPTR(pg), 0x1000);
+                ResetWriteWatch((PVOID)GUEST_BASE, 0x100000000ull);  // twice: the first one can take long (other threads write meanwhile)
+                ResetWriteWatch((PVOID)GUEST_BASE, 0x100000000ull);
+            }
+#endif
+            const auto t0 = std::chrono::steady_clock::now();
+            const ForecastResult r = forecast_resolve(c, btl, actor, (uint32_t)target, skill);
+            const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+#ifdef _WIN32
+            if (watch) {  // first audit: which pages; later ones: which bytes of those pages changed (restores rewrite equal bytes)
+                audits++;
+                const std::vector<uint32_t> with = watch_pages(true);
+                std::string out;
+                int n = 0;
+                for (auto& [pg, before] : pages)
+                    for (uint32_t i = 0; std::binary_search(with.begin(), with.end(), pg) && i < 0x1000; i++) {
+                        if (ld8(pg + i) == before[i]) continue;
+                        uint32_t j = i;
+                        while (j < 0x1000 && ld8(pg + j) != before[j]) j++;
+                        char t[48];
+                        snprintf(t, sizeof t, " %x+%x(%08x>%08x)", pg + i, j - i, *(uint32_t*)&before[i & ~3u], ld32(pg + (i & ~3u)));
+                        if (n++ < 80) out += t;
+                        i = j;
+                    }
+                log("forecast audit: %d changed byte ranges in the written pages:%s", n, out.c_str());
+                const uint32_t sp = c->r[13];
+                pages.clear();
+                for (uint32_t pg : with)
+                    if (!(pg <= sp && pg + 0x10000 > sp)) pages.push_back({pg, std::vector<uint8_t>(GPTR(pg), GPTR(pg) + 0x1000)});
+                std::string units;
+                for (uint32_t i = 0; i < 16; i++)
+                    if (const uint32_t u = ld32(btl + 0xd8 + 4 * i)) { char t[32]; snprintf(t, sizeof t, " %x/%x", u, unit_data(c, u)); units += t; }
+                std::string pl;
+                for (uint32_t pg : with) {
+                    bool ours = pg + 0x1000 > btl && pg < btl + k_btl_size;
+                    for (uint32_t i = 0; i < 16; i++)
+                        if (const uint32_t u = ld32(btl + 0xd8 + 4 * i)) ours |= pg + 0x1000 > u && pg < u + k_unit_size;
+                    if (!ours && !(pg <= sp && pg + 0x10000 > sp)) { char t[16]; snprintf(t, sizeof t, " %x", pg); pl += t; }
+                }
+                log("forecast audit: %zu pages written; btl %x units/data%s; others:%s", with.size(), btl, units.c_str(), pl.c_str());
+            }
+#endif
+            static const bool debug = getenv("NX_DEBUG_BATTLE") != nullptr;
+            if (debug && e.key != key)
+                log("forecast: actor %u target %d skill %u rank %d -> hp %d flags %x ok %d (%.0f us)", actor, target, skill,
+                    sim == g_sim_args.end() ? -1 : (int)sim->second[0], r.hp, r.flags, r.ok, us);
+            e = {key, r.ok ? r.hp : 0, 0};
+        }
+        const int32_t dmg = std::min<int32_t>(e.hp, (int32_t)ld32(d + 0xc));
+        if (dmg <= 0) return;
+        data = d, hp = ld32(d + 0xc), panel = p, preview = ld32(p + 0x10);
+        st32(d + 0xc, hp - dmg), st32(p + 0x10, dmg);
+    }
+    ~ForecastBar() {
+        if (data) st32(data + 0xc, hp), st32(panel + 0x10, preview);
+    }
+};
+// Keeps the game's own what-if arguments (g_sim_args); NX_DEBUG_BATTLE logs every call's arguments and result slot
+// SP from own actions (setting sp_from_actions, default 0; user request 12-02): the game fills the Special gauge only when
+// a member is hit or dodges. On: +1 for each party action (attack, skill, heal, Session follow-up) through the game's own
+// adder (so sp_gauge_rate scales it too). btl_resolve runs once per target, so one gain per (actor, skill, round).
+static void sp_from_action(Cpu* c, uint32_t btl, uint32_t actor, uint32_t skill) {
+    static const char* const key = "NX_SP_FROM_ACTIONS";
+    if (actor > 2 || !getenv(key) || atoi(getenv(key)) == 0) return;
+    static uint64_t last;
+    const uint64_t id = (uint64_t)btl << 32 | ld32(btl + 0x56c) << 20 | actor << 16 | (skill & 0xffff);  // +0x56c = round
+    if (id == last) return;
+    last = id;
+    const Cpu keep = *c;
+    call_unhooked(c, "btl_sp_add", {btl, rate_setting("NX_SP_GAUGE_RATE")});
+    *c = keep;
+    static const bool debug = getenv("NX_DEBUG_BATTLE") != nullptr;
+    if (debug) log("battle: SP gauge from action: actor %u skill %u -> %d / 300", actor, skill, (int16_t)ld16(btl + 0x524));
+}
+HLE_FN(btl_resolve, "btl_resolve") {
+    static const bool debug = getenv("NX_DEBUG_BATTLE") != nullptr;
+    const uint32_t btl = c->r[0], sp = c->r[13], a1 = c->r[1], a2 = c->r[2], a3 = c->r[3];
+    if (!g_forecasting && ld32(sp + 0xc) == 1 && a1 < 16) {
+        auto& v = g_sim_args[a1 << 16 | (a3 & 0xffff)];
+        for (int i = 0; i < 7; i++) v[i] = ld32(sp + 4 * i);
+        v[7] = btl;
+    }
+    if (!debug || g_forecasting) {
+        c->r[0] = call_unhooked(c, "btl_resolve", {c->r[0], c->r[1], c->r[2], c->r[3]});
+        if (!g_forecasting && ld32(sp + 0xc) == 0) sp_from_action(c, btl, a1, a3);
+        return;
+    }
+    std::string s;
+    for (int i = 0; i < 7; i++) s += " " + std::to_string((int32_t)ld32(sp + 4 * i));
+    const uint32_t slot = btl + 0x2dc * ld32(sp + 4);
+    c->r[0] = call_unhooked(c, "btl_resolve", {c->r[0], c->r[1], c->r[2], c->r[3]});
+    std::string w;
+    for (uint32_t o = 0x2134; o < 0x2410; o += 4)
+        if (ld32(slot + o)) w += " " + std::to_string(o - 0x2134) + ":" + std::to_string((int32_t)ld32(slot + o));
+    log("battle: resolve actor %u target %u skill %u stack%s -> r0 %u slot:%s", a1, a2, a3, s.c_str(), c->r[0], w.c_str());
+    if (ld32(sp + 0xc) == 0) sp_from_action(c, btl, a1, a3);
+}
 HLE_FN(btl_target_aff_icon, "btl_target_aff_icon") {
+    ForecastBar bar(c, c->r[0]);
     const uint16_t kind = (uint16_t)c->r[3];
     if (kind >= 4 && kind <= 6 && resist_marker_on()) {
         ResistSprites sprites;
@@ -1882,7 +2184,7 @@ HLE_FN(btl_dmg_popup_draw, "btl_dmg_popup_draw") {
 // attacker passives, guard buffs and unknown affinities count exactly as in the game (user 11-28: physical skills
 // were missing: the first version only had the element-weakness part).
 static std::map<uint32_t, uint32_t> g_weak_foes;  // unit -> GetTickCount of its last "!" draw
-static bool weak_hint_on() { return !getenv("NX_WEAK_HINT") || atoi(getenv("NX_WEAK_HINT")) != 0; }
+static bool weak_hint_on() { return getenv("NX_WEAK_HINT") && atoi(getenv("NX_WEAK_HINT")) != 0; }
 static bool skill_offensive(uint16_t id) {
     const uint32_t table = ld32(ld32(0x9ef4c4));
     return id && table && (ld8(table + 0xc + id * 0x84 + 8) & 1);
@@ -2758,6 +3060,19 @@ HLE_FN(fade_update, "fade_update") {
     }
     c->r[0] = call_unhooked(c, "fade_update", {m});
     for (int i = 0; i < 2; i++) memcpy(GPTR(rate[i]), &saved[i], 4);
+    // battle retry: a fade toward black that started while the loss waits for the prompt (or under it) goes back to the
+    // idle state the log shows between fades (+0x40 state 0, +0x44 t 1.0, +0x2c target alpha 0): the box stays visible.
+    // After the answer the game's own fade (btl_task_end state 1) runs as usual.
+    if (retry_holding())
+        for (int i = 0; i < 2; i++) {
+            const uint32_t f = ld32(m + 4 + 4 * i);
+            float a;
+            memcpy(&a, GPTR(f + 0x2c), 4);
+            if (!f || a <= 0.f) continue;
+            const float one = 1.f, zero = 0.f;
+            st32(f + 0x40, 0), memcpy(GPTR(f + 0x44), &one, 4), memcpy(GPTR(f + 0x2c), &zero, 4);
+            log("retry: fade %d toward alpha %.2f cleared (prompt)", i, a);
+        }
     // log each fade start / end (fade object +0x40 state 1-2 = running, +0x20 target colour, +0x48 rate): rare, keeps the
     // order of screen fades visible in user logs (boss death white, s71)
     static uint32_t last[2][3];
@@ -3093,7 +3408,7 @@ PROBE_FN(flag_off, "flag_off") { if (flag_get(c->r[0]) == 1) log("[flag] off %s"
 // 0x354c00: flags object + 0x34fc0 + 4 * id.
 static void ng_plus_requests_poll() {
     if (g_frame_no % 30) return;
-    static const bool on = !getenv("NX_NG_PLUS_REQUESTS") || atoi(getenv("NX_NG_PLUS_REQUESTS")) != 0;
+    static const bool on = getenv("NX_NG_PLUS_REQUESTS") && atoi(getenv("NX_NG_PLUS_REQUESTS")) != 0;
     if (!on) return;
     const uint32_t obj = ld32(ld32(FLAGS_PTR));
     if (!obj || mem_query(obj).state == MS_FREE) return;

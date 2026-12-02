@@ -12,6 +12,7 @@ Tools (not in the repo): Real-ESRGAN-ncnn-vulkan (MIT) and Microsoft texconv (MI
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,11 @@ def main():
     ap.add_argument("--sources", help="'<hash> <pack> <file>' lines (texextract.py --list): map textures get the "
                     "general model, RGBA8 Interface textures (UI atlases) are done too")
     ap.add_argument("--remip", action="store_true", help="only rebuild the mips of pack textures with transparency")
+    ap.add_argument("--map-model", default="realesrgan-x4plus", help="model for Map/ textures (stone, asphalt, signs)")
+    ap.add_argument("--art-model", default="realesrgan-x4plus-anime", help="model for drawn art (characters, UI, effects)")
+    ap.add_argument("--no-backproject", action="store_true", help="keep the raw upscale (see tools/backproject.py)")
+    ap.add_argument("--out", help="pack folder to write (default <data>/textures/pack)")
+    ap.add_argument("--only", help="file with dump names (one per line): do just these")
     a = ap.parse_args()
     texconv = os.path.join(a.tools, "texconv", "texconv.exe")
     if a.remip:
@@ -53,7 +59,8 @@ def main():
     esrgan_dir = os.path.join(a.tools, "esrgan")
     esrgan = os.path.join(esrgan_dir, "realesrgan-ncnn-vulkan.exe")
     dump = a.dump or os.path.join(a.data, "textures", "dump")
-    pack = os.path.join(a.data, "textures", "pack")
+    pack = a.out or os.path.join(a.data, "textures", "pack")
+    only = set(open(a.only).read().split()) if a.only else None
     os.makedirs(pack, exist_ok=True)
     source = {}  # hash -> (pack, file) of its first copy
     if a.sources:
@@ -64,7 +71,7 @@ def main():
     have = set(os.listdir(pack))
     todo = []
     for n in sorted(os.listdir(dump)):
-        if not n.endswith(".dds") or n in have or n.startswith("padicons_"):
+        if not n.endswith(".dds") or n in have or not re.match(r"\d+x\d+_", n) or (only is not None and n not in only):
             continue
         w, h = (int(x) for x in n.split("_")[0].split("x"))
         fmt = int(n.split("_")[1], 16)
@@ -77,8 +84,10 @@ def main():
         todo = todo[:a.limit]
     # environment textures (stone, wood, foliage) keep their detail with the general model; the anime model flattens
     # them. Characters, UI and effects are drawn art: the anime model keeps lines clean.
+    # (until 11-29 this compared the cpk name "pack_000_map.cpk" with sources.txt's "pack_000_map": never equal, so every
+    # map texture got the anime model and asphalt / concrete came out flat grey, reddit 11-29)
     def model(n):
-        return "realesrgan-x4plus" if source.get(n[-20:-4], ("",))[0] == "pack_000_map.cpk" else "realesrgan-x4plus-anime"
+        return a.map_model if source.get(n[-20:-4], ("", ""))[1].startswith("Map/") else a.art_model
     todo.sort(key=lambda n: (model(n), n))
     print("%d new textures" % len(todo), flush=True)
     done = skipped = 0
@@ -145,6 +154,16 @@ def remip(pack, texconv):
     print("done: %d rebuilt" % fixed, flush=True)
 
 
+def backproject_file(orig_png, up_png):
+    import numpy as np
+    from PIL import Image
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from backproject import backproject
+    o = np.asarray(Image.open(orig_png).convert("RGB")).astype(np.float64)
+    u = np.asarray(Image.open(up_png).convert("RGB")).astype(np.float64)
+    Image.fromarray(np.round(backproject(o, u)).astype(np.uint8), "RGB").save(up_png)
+
+
 def bleed(png):
     """RGB under (nearly) transparent texels -> the colour of the nearest visible ones (pull-push). BC1 cut-outs
     decode their transparent texels as black: upscaled as an opaque picture, the black ran into the leaf edges (black
@@ -196,7 +215,10 @@ def chunk_work(todo, model, a, dump, pack, texconv, esrgan, esrgan_dir, tmp):
         # alpha often is a mask, not coverage: the upscaler blackens RGB where alpha is low (Itsuki turned grey).
         # Upscale RGB opaque and alpha on its own (as grey, same model: crisp edges on UI and hair cards), join after.
         if float(run(["magick", png, "-format", "%[fx:minima.a]", "info:"])) < 1:
-            run(["magick", png, "-alpha", "extract", "-colorspace", "sRGB", "-type", "TrueColor", os.path.join(alpha, n[:-4] + ".png")])
+            # PIL, not magick: "-alpha extract -colorspace sRGB" gamma-curved alpha (62 -> 79 mean): every see-through
+            # texel of the pack came out more solid (shop interiors behind glass vanished, reddit 11-29)
+            from PIL import Image
+            Image.open(png).getchannel("A").convert("RGB").save(os.path.join(alpha, n[:-4] + ".png"))
             # only BC1 cut-outs store black under transparent texels; BC2 / BC3 / BC7 keep real RGB there, which the
             # game's shaders read with alpha as a mask (Itsuki's shading map turned his trousers black, 11-02)
             if int(n.split("_")[1], 16) in BC1_FORMATS:
@@ -216,10 +238,18 @@ def chunk_work(todo, model, a, dump, pack, texconv, esrgan, esrgan_dir, tmp):
         f = os.path.join(up, p)
         if s != 4:
             run(["magick", f, "-filter", "Lanczos", "-resize", "%dx%d!" % (w * s, h * s), f])
+        if not a.no_backproject:  # shrinks back to the original: its grain, colour and brightness return (11-29)
+            backproject_file(os.path.join(src, p), f)
         am = os.path.join(alpha_up, p)
         if os.path.exists(am):
-            run(["magick", f, "(", am, "-colorspace", "Gray", "-filter", "Lanczos", "-resize", "%dx%d!" % (w * s, h * s), ")",
-                 "-alpha", "off", "-compose", "CopyOpacity", "-composite", f])
+            if s != 4:
+                run(["magick", am, "-filter", "Lanczos", "-resize", "%dx%d!" % (w * s, h * s), am])
+            if not a.no_backproject:  # the model made see-through texels more solid (glass alpha 62 -> 80, 11-29)
+                backproject_file(os.path.join(alpha, p), am)
+            from PIL import Image  # magick's CopyOpacity gamma-curved it again on the way back
+            rgb = Image.open(f).convert("RGB")
+            rgb.putalpha(Image.open(am).convert("L").resize(rgb.size, Image.LANCZOS))
+            rgb.save(f)
         fmt = "BC7_UNORM_SRGB" if srgb.get(n) else "BC7_UNORM"
         out = os.path.join(tmp, n[:-4] + ".dds")
         run([texconv, "-nologo", "-f", fmt, "-m", "0", "-sepalpha", "-y"] + (["-srgb"] if srgb.get(n) else []) + ["-o", tmp, f])

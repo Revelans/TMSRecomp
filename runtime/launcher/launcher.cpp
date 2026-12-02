@@ -143,7 +143,7 @@ struct Setting {
     std::vector<Opt> opts;  // DROP; TOGGLE: {off, on}
     float lo = 0, hi = 0, step = 0;
 };
-enum { FPS, RES, WINDOW, PRESENT, POST, WALK, MUTE, TEXPACK, TEXDUMP, FXAA, FSR3Q, PADICONS, SHARPEN, UPSCALER, BGM, MSAA, DLSSP, MAPREV, FIELDCOS, ALLDIFF, ASPECT, UWFILL, BTNLAYOUT, RESMARK, MOUSECAM, MOUSESENS, MOUSEINV, BTLBUTTONS, LANGUAGE, NGPREQ, MOVIEFB, MOVIEGPU, AUTO30, CROWD, SHADOWD, WEAKHINT, HDR, HDRPAPER, HDRPEAK, SCENERES, HDRBOOST, HDRCOLOR, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_L, PAD_R, PAD_ZL, PAD_ZR, PAD_PLUS, PAD_MINUS, PAD_L3, PAD_R3, NSET };
+enum { FPS, RES, WINDOW, PRESENT, POST, WALK, MUTE, TEXPACK, TEXDUMP, FXAA, FSR3Q, PADICONS, SHARPEN, UPSCALER, BGM, MSAA, DLSSP, MAPREV, FIELDCOS, ALLDIFF, ASPECT, UWFILL, BTNLAYOUT, RESMARK, MOUSECAM, MOUSESENS, MOUSEINV, BTLBUTTONS, LANGUAGE, NGPREQ, MOVIEFB, MOVIEGPU, AUTO30, CROWD, SHADOWD, DMGFORECAST, WEAKHINT, HDR, HDRPAPER, HDRPEAK, SCENERES, HDRBOOST, HDRCOLOR, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_L, PAD_R, PAD_ZL, PAD_ZR, PAD_PLUS, PAD_MINUS, PAD_L3, PAD_R3, NSET };
 // controller remap choices (ui.cpp pad_map): positions, so the names fit Switch, PlayStation and Xbox pads alike
 static const std::vector<Opt> k_pad_opts = {{"default", L"Default"}, {"south", L"Bottom (A / \u2715)"},
     {"east", L"Right (B / \u25cb)"}, {"west", L"Left (X / \u25a1)"}, {"north", L"Top (Y / \u25b3)"}, {"lb", L"LB / L1"},
@@ -224,7 +224,7 @@ static const Setting k_set[NSET] = {
      L"Outside battle (town, dungeons, story scenes) the party wears the costume equipped in Equip > Costume, as in "
      L"battle. Off: their story clothes. Also in the in-game menu (F1 / L3 + R3).",
      {{"0", L"Off"}, {"1", L"On"}}},
-    {"all_difficulties", "1", TOGGLE, L"Unlock all difficulties",
+    {"all_difficulties", "0", TOGGLE, L"Unlock all difficulties",
      L"Friendly and Lunatic can be chosen from the start: New Game and System > Settings (Friendly .. Lunatic, also "
      L"mid-game). Normally Friendly comes after a Game Over on Easy and Lunatic only after clearing the game.",
      {{"0", L"Off"}, {"1", L"On"}}},
@@ -240,7 +240,7 @@ static const Setting k_set[NSET] = {
      L"Switch: the right face button confirms and the bottom one cancels, as on the Switch. Xbox / PC: the bottom "
      L"button confirms (A/B and X/Y swapped); button prompts follow. Restart the game after a change.",
      {{"switch", L"Switch · right button confirms"}, {"xbox", L"Xbox / PC · bottom button confirms"}}},
-    {"resist_marker", "1", TOGGLE, L"Resist markers",
+    {"resist_marker", "0", TOGGLE, L"Resist markers",
      L"In battle a foe that resists the highlighted skill gets a shield where the game shows \"!\" for a weakness (also "
      L"in the target panel), and a resisted hit shows RESIST like WEAK. Also in the in-game menu (F1 / L3 + R3).",
      {{"0", L"Off"}, {"1", L"On"}}},
@@ -262,7 +262,7 @@ static const Setting k_set[NSET] = {
      L"its text changes are left out. Restart the game after a change.",
      {{"en", L"English"}, {"ja", L"日本語 · Japanese"}, {"fr", L"Français · French"},
       {"zh-Hans", L"简体中文 · Simplified Chinese"}, {"zh-Hant", L"繁體中文 · Traditional Chinese"}}},
-    {"ng_plus_requests", "1", TOGGLE, L"New Game+ requests in a new game",
+    {"ng_plus_requests", "0", TOGGLE, L"New Game+ requests in a new game",
      L"Requests 49 (Versus Grandmaster Mirage!) and 50 (The Dragon Descends) are normally New Game+ only. On: they also "
      L"appear in a fresh game (49 from chapter 1, 50 after Path of the Strong and 36 more Detritus trades with Nieg).",
      {{"0", L"Off"}, {"1", L"On"}}},
@@ -286,7 +286,11 @@ static const Setting k_set[NSET] = {
      L"Low drops the far shadow layer; shadows near you stay. Fewer draws in big areas like Shibuya, for weak PCs. "
      L"Also in the F1 menu (applies at once).",
      {{"0", L"Full · the game's own"}, {"1", L"Low · for weak PCs"}}},
-    {"weak_hint", "1", TOGGLE, L"WEAK in the skill list",
+    {"damage_forecast", "0", TOGGLE, L"Damage forecast",
+     L"In battle, while you pick a target, the HP gauge in its target panel blinks the part the action would take (a hit "
+     L"without a critical, average damage; the game's own calculation). Also in the in-game menu (F1 / L3 + R3).",
+     {{"0", L"Off"}, {"1", L"On"}}},
+    {"weak_hint", "0", TOGGLE, L"WEAK in the skill list",
      L"In battle the skill list shows WEAK next to a skill when a foe on the field is weak to it and you already know "
      L"that weakness (like Persona 5 Royal). Also in the in-game menu (F1 / L3 + R3).",
      {{"0", L"Off"}, {"1", L"On"}}},
@@ -2443,7 +2447,7 @@ static void draw_page_body() {
         for (int i : {MAPREV, FIELDCOS, NGPREQ}) y += row(i, x, y, w);
         section(L"BATTLE", x, y + 8, w);
         y += 46;
-        for (int i : {ALLDIFF, RESMARK, WEAKHINT, BTLBUTTONS}) y += row(i, x, y, w);
+        for (int i : {ALLDIFF, RESMARK, WEAKHINT, DMGFORECAST, BTLBUTTONS}) y += row(i, x, y, w);
         section(L"CONTROLS", x, y + 8, w);
         y += 46;
         y += row(PADICONS, x, y, w);
