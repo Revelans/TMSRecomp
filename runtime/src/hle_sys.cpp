@@ -1740,10 +1740,15 @@ HLE_FN(map_mgr_update, "map_mgr_update") {
         st32(m + 0x8b8, (uint32_t)(ring_up - 1));
         if (ring_left > 0) st32(m + 0x8c8, (uint32_t)(ring_left + 1));
     }
+    // Field ring badge flipbook (USER 12-03: the "SIDE" "!" wiggle far too fast): a global 0x9f58fc, not in m, that this update
+    // steps 0..19 (wraps) once per call; the badge holds each of its 2 cells 10 steps (Switch: 0.33 s). At 152 fps it flipped every
+    // 66 ms. Steps on 30 Hz ticks like the flipbook timers above (measured: 10 frames per cell at both 120 and 240 fps before).
+    const uint32_t blink = ld32(0x9f58fc);
     {
         UiDt dt_scope(m);
         c->r[0] = call_unhooked(c, "map_mgr_update", {m});
     }
+    if (!tick30 && ld32(0x9f58fc) == (blink + 1) % 20) st32(0x9f58fc, blink);
     if (!tick30) {
         for (int i = 0; i < 15; i++) {
             const uint32_t v = ld32(m + OFFS[i]);

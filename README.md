@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.0](#whats-new-in-v020)
+- [What's new in v0.2.1](#whats-new-in-v021)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -164,7 +164,15 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.0
+## What's new in v0.2.1
+
+- **Fixed:** glow halos around lights and objects showed as blocks with MSAA off, FSR 3 or DLSS (issue #25, thanks
+  TrishaCat).
+- **Fixed:** field prompts from translation mods (Spanish and others) now get controller icons (issue #24, thanks
+  lautaroignacio).
+- **Fixed:** the "!" on the SIDE badge in the field wiggled far too fast above 30 fps; it now keeps the Switch's pace.
+
+### v0.2.0
 
 - **Gameplay extras off by default.** Retry, autosave, 99 items, KO revive, level-up refill, guard regen, first strike,
   Attack Sessions, all difficulties, NG+ requests and the WEAK / RESIST markers start off in a new install. Turn on the

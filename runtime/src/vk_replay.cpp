@@ -2900,7 +2900,6 @@ static void draw(VkCommandBuffer cb, const Cmd& k) {
     if (vb_on()) vb_prepare(cb);
     begin_rendering(cb);
     if (!g_st.rendering) { g_skip[1]++; return; }
-    g_pass_writes++;
     static const bool pt_draws = getenv("NX_GPU_PASSES") && atoi(getenv("NX_GPU_PASSES")) >= 2;  // debug: per shader pair
     if (pt_draws && g_pt_pool) {
         char b[64];
@@ -2912,6 +2911,9 @@ static void draw(VkCommandBuffer cb, const Cmd& k) {
     if (!p) { g_skip[2]++; return; }
     g_skip_tex_hit = false;
     VkDescriptorSet set = bind_resources(cb, pv);
+    // counted after bind_resources: it may end and re-begin the pass (unsynced texture, upload ...), which resets the
+    // count; a pass left at 0 skips its barrier and the next pass sampled it half-written (#25: blocks in the glow halo)
+    g_pass_writes++;
     if (g_skip_tex_hit) { g_skip[5]++; return; }
     if (g_log_bindings) {
         g_log_draws--;

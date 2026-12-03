@@ -630,6 +630,15 @@ static bool prompt_disc(uint32_t w, uint32_t h, const uint8_t* rgba, Cell& best)
         const int bw = (int)(x1 - x0 + 1), bh = (int)(y1 - y0 + 1);
         const float fill = (float)n / (bw * bh);  // a disc with the letter cut out: ~0.5..0.8
         if (bw < 14 || bw > 90 || abs(bw - bh) > std::max(2, bw / 8) || fill < 0.4f || fill > 0.85f || (int)x0 >= best_x) continue;
+        // the (A) letter is opaque black inside the disc (all 50 game prompts: 28% of the box); green banner text
+        // ("rare enemy", "first strike", 512 x 128 BC3 too) has none
+        uint32_t dark = 0;
+        for (uint32_t y = y0; y <= y1; y++)
+            for (uint32_t x = x0; x <= x1; x++) {
+                const uint8_t* q = rgba + (y * w + x) * 4;
+                dark += q[3] > 200 && std::max({q[0], q[1], q[2]}) < 80;
+            }
+        if (dark < 0.1f * bw * bh) continue;
         const float r = bw / 2.0f * 1.16f;  // out to the middle of the disc's black ring
         const float cx = x0 + bw / 2.0f, cy = y0 + bh / 2.0f;
         best = {(int)(cx - r + 0.5f), (int)(cy - r + 0.5f), (int)(2 * r + 0.5f), (int)(2 * r + 0.5f), FACE_A, 2,

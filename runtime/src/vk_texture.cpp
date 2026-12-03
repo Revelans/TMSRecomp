@@ -494,6 +494,22 @@ static bool prompt_replace(VkCommandBuffer cb, Image* im, uint64_t hash, int sty
     return pack_upload(cb, im, p, key, srgb);
 }
 
+// A 512 x 128 BC3 prompt pill outside k_prompt_hashes: a translation mod's own pills (issue #24: the Spanish mod patches
+// pack_020_effect, its "(A) Hablar" pills have new hashes). Found by its (A) disc; result kept per hash.
+static bool prompt_shape(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* bc3) {
+    if (w != 512 || h != 128) return false;
+    static std::mutex m;
+    static std::unordered_map<uint64_t, bool> seen;
+    std::lock_guard<std::mutex> lk(m);
+    auto it = seen.find(hash);
+    if (it != seen.end()) return it->second;
+    std::array<int, 4> r;
+    uint32_t fill;
+    const bool yes = rt::pad_prompt_disc(w, h, decode_bc3(bc3, w, h).data(), r, fill);
+    if (yes) log("textures: %016llx looks like a field prompt (not in the game's list: a mod's)", (unsigned long long)hash);
+    return seen[hash] = yes;
+}
+
 // HD button atlases (s113; user 11-25: "Minimap OFF" / TOPIC / Menu pills low-res with the UHD pack). With PlayStation
 // or Xbox icons the atlas used to be the game's own, repainted at its size, and the UHD pack's copy was skipped (it shows
 // the Switch letters). Now the pack's BC7 copy (2x / 4x) gets the icons painted at its scale: around each cell the
@@ -877,7 +893,8 @@ bool upload_from_pool(VkCommandBuffer cb, nvn::Texture* t, Image* im) {
             }
             goto upload;  // a UHD pack file of the atlas would show Switch icons
         }
-        if (dx->unorm == VK_FORMAT_BC3_UNORM_BLOCK && rt::is_pad_prompt(hash)) {  // field prompts "(A) Talk" (pad_icons.cpp)
+        static const bool shape_test = getenv("NX_PROMPT_SHAPE_TEST") != nullptr;  // debug: the game's own pills as a mod's
+        if (dx->unorm == VK_FORMAT_BC3_UNORM_BLOCK && ((!shape_test && rt::is_pad_prompt(hash)) || prompt_shape(hash, t->width, t->height, level0.data()))) {  // field prompts "(A) Talk" (pad_icons.cpp)
             im->pad_style = (int8_t)rt::pad_icon_style();
             if (im->pad_style && prompt_hd(cb, im, hash, im->pad_style, t->width, t->height, level0.data(), srgb)) {  // the UHD pack's copy
                 im->written = im->from_pool = true;
