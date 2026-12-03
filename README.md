@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.0 beta.** It is tested until the chapter 2 Idolasphere with
+> **v0.2.1 beta.** It is tested up to chapter 3 with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld). **Anything after that is unknown territory**,
 > as are Intel GPUs, weaker PCs and Linux / Steam Deck: bug reports are very welcome.
 
@@ -416,7 +416,7 @@ level instead of +10%. Enemy HP and stats are the same on every difficulty.
 
 ## Known issues
 
-- Tested from the start through chapter 2 only; later chapters may have problems nobody has seen yet.
+- Tested from the start up to chapter 3 only; later chapters may have problems nobody has seen yet.
 - Tested on NVIDIA RTX and AMD Radeon (RX 7800 XT, Legion Go S); Linux on one NVIDIA GTX 1650. Intel GPUs and the
   Steam Deck are untested.
 - Only the base game 1.0.0 without update is supported.
