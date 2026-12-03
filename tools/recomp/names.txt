@@ -178,3 +178,10 @@
 0x0029c418 btl_randf       # (s0 x): battle RNG float 0..x; pinned during the damage forecast
 0x005aa3fc rng_next        # (state, mode): RNG core (xorshift128 / LCG); damage variance 0x29e0e4 calls it directly (lr 0x29e230)
 0x002b8b6c btl_sp_add      # (btl, s16 delta): Special (SP) gauge btl+0x524 += delta, clamp 0..300 (100 = 1 SP); sets the star widget hud+0x5bc via 0x24df5c (target, animate); callers 0x306a24 / 0x306c04 / 0x307278 (hit taken / dodge, + char bonus data +0x192), 0x3078d4 (+3); persistent copy game data +0x3e466 (0x332194 loads it)
+0x0025914c msgwin_set_text  # (message window, UTF-8 text): Lua MessageWindow with a string; backlog.cpp records it
+0x002591f4 msgwin_add_text  # (message window, UTF-8 text): Lua AddMessageWindow with a string (appends)
+0x00259224 msgwin_set_msg  # (message window, msg resource, text index): Lua MessageWindow with a message file label
+0x002592d4 msgwin_add_msg  # (message window, msg resource, text index): Lua AddMessageWindow (appends)
+0x00259608 msgwin_set_talker  # (message window, UTF-8 name, ?): Lua SetTalkerName (flips the window's double buffer +0xdc)
+0x0025987c msgwin_talker_msg  # (message window, msg resource, index, ?, [sp] ?): talker name from a message file
+0x002598f8 msgwin_talker_label  # (message window, msg resource, UTF-8 label, ?, [sp] ?): talker name by label

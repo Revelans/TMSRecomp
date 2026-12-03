@@ -555,6 +555,9 @@ static std::vector<Item> build_items() {
         {L"Damage forecast", onoff, env_on("NX_DAMAGE_FORECAST", false),
          L"Battle: while you pick a target, the HP gauge in its target panel blinks the part the action would take (a hit without a critical, average damage; the game's own calculation). Switches at once.",
          [](int c) { save_setting("damage_forecast", c ? "1" : "0"); }},
+        {L"Dialogue backlog", onoff, env_on("NX_DIALOGUE_LOG", true),
+         L"While a message is shown, R3 or Tab opens the last 50 lines with who said them (story scenes, talks), for a line skipped by a fast press. Switches at once.",
+         [](int c) { save_setting("dialogue_log", c ? "1" : "0"); }},
         {L"Autosave after battles", onoff, env_on("NX_AUTOSAVE", false),
          L"After each battle, once you walk again, the game is saved to slot 20 (your own slots are never touched). Load it like any save.", apply_autosave},
         {L"Request hints", {}, 0, L"Open requests (side quests) with who gives them and how to finish them: the ones in progress and the ones waiting to be taken.",
@@ -746,10 +749,53 @@ static const D2D1::ColorF k_bg(0.05f, 0.06f, 0.08f, 0.88f), k_lime(0.62f, 0.95f,
     k_grey(0.75f, 0.78f, 0.82f, 1), k_row(1, 1, 1, 0.06f);
 
 // ------------------------------------------------------------------------------------------------ update
-static Layer g_menu_layer, g_hint_layer;
+static Layer g_menu_layer, g_hint_layer, g_backlog_layer, g_log_prompt_layer;
 
-bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1) {
+// UTF-8 -> wide for the backlog's game texts (BMP only; others become '?')
+static std::wstring widen(const std::string& u) {
+    std::wstring w;
+    for (size_t i = 0; i < u.size();) {
+        const unsigned char b = (unsigned char)u[i];
+        const int n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 1;
+        uint32_t cp = n == 1 ? b : n == 2 ? b & 0x1f : n == 3 ? b & 0x0f : b & 0x07;
+        for (int k = 1; k < n && i + k < u.size(); k++) cp = cp << 6 | ((unsigned char)u[i + k] & 0x3f);
+        w += cp < 0x10000 ? (wchar_t)cp : L'?';
+        i += n;
+    }
+    return w;
+}
+// lines a text takes at about `cpl` characters per line (wrapping estimate for the backlog rows)
+static int wrap_lines(const std::wstring& t, int cpl) {
+    int lines = 0;
+    size_t start = 0;
+    for (;;) {
+        const size_t e = t.find(wchar_t(10), start);
+        const size_t len = (e == std::wstring::npos ? t.size() : e) - start;
+        lines += std::max<int>(1, (int)((len + cpl - 1) / cpl));
+        if (e == std::wstring::npos) return lines;
+        start = e + 1;
+    }
+}
+
+// button names in our hints, as the icons the game shows (setting pad_icons; positional like pad_icons.cpp:
+// Switch A = east = PlayStation circle / Xbox B, Switch B = south = cross / Xbox A, L = L1 / LB)
+static std::wstring btn(char b) {
+    const int st = pad_icon_style();  // 0 Switch, 1 PlayStation, 2 Xbox
+    switch (b) {
+    case 'A': return st == 1 ? L"○" : st == 2 ? L"B" : L"A";
+    case 'B': return st == 1 ? L"×" : st == 2 ? L"A" : L"B";
+    case 'L': return st == 1 ? L"L1" : st == 2 ? L"LB" : L"L";
+    }
+    return std::wstring(1, (wchar_t)b);
+}
+
+bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1, bool tab) {
     g_game_hwnd = hwnd;
+    // dialogue backlog (backlog.cpp): R3 alone (on release, so L3 + R3 still opens the menu) or Tab while a message
+    // window is up; the newest line at the bottom, up / down scroll, B / R3 / Tab close
+    static bool backlog = false, r3_clean = false;
+    static std::vector<BacklogLine> bl;
+    static int bl_pos = 0;  // index of the line at the bottom of the panel
     static bool menu = false, confirm = false, swallow = false, travel = false;
     static int sel = 0, confirm_sel = 1, confirm_kind = 0;  // kind 0: title "Exit the game?" (Yes / No); 1: camp menu (Title / Quit / Cancel)
     static std::vector<Item> items;
@@ -760,6 +806,7 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1) {
     if (ly > 20000) buttons |= P_UP;
     if (ly < -20000) buttons |= P_DOWN;
     uint64_t pressed = buttons & ~prev;
+    const uint64_t released = prev & ~buttons;
     prev = buttons;
     int64_t t = now_ms();
     if (buttons & (P_UP | P_DOWN | P_LEFT | P_RIGHT)) {  // hold to repeat: 350 ms, then every 90 ms
@@ -769,7 +816,22 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1) {
     const bool title = t - g_title_ms < 300, camp = t - g_camp_ms < 300;
     const int n_opt = confirm_kind ? 3 : 2;
     bool dirty = false;
-    if (!menu && !confirm) {
+    if (pressed & P_RS) r3_clean = !(buttons & ~P_RS);
+    else if (buttons & ~P_RS) r3_clean = false;
+    const bool r3_tap = r3_clean && (released & P_RS);
+    if (backlog) {
+        const int n = (int)bl.size();
+        if (pressed & P_UP) bl_pos = std::max(0, bl_pos - 1), dirty = true;
+        if (pressed & P_DOWN) bl_pos = std::min(n - 1, bl_pos + 1), dirty = true;
+        if ((pressed & P_A) && bl_pos < n) {  // replay the selected (bottom) line's voice (reddit Ceiyne 12-03)
+            if (!bl[bl_pos].voice.empty()) voice_replay(bl[bl_pos].voice);
+            else log("overlay: backlog line %d has no voice", bl_pos);
+        }
+        if ((pressed & P_B) || r3_tap || tab || f1) backlog = false, swallow = true, voice_replay(""), log("overlay: backlog closed");
+    } else if (!menu && !confirm && (r3_tap || tab) && backlog_active() && !(bl = backlog_lines()).empty()) {
+        backlog = true, bl_pos = (int)bl.size() - 1, dirty = true;
+        log("overlay: backlog opened (%zu lines)", bl.size());
+    } else if (!menu && !confirm) {
         if (g_open_requests.exchange(false)) {
             menu = true, travel = false, items = build_request_items(), sel = 0, dirty = true;
             log("overlay: request hints (%zu rows)", items.size());
@@ -879,8 +941,8 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1) {
                 std::wstring help = items[sel].help;
                 if (g_restart_note) help += L"  (Saved: restart the game to apply.)";
                 text(help.c_str(), 56 * s, hy, w - 112 * s, 64 * s, 19 * s, k_grey, DWRITE_FONT_WEIGHT_NORMAL);
-                text(travel ? L"↑↓ select    A go    B / L close    (open: L in town)"
-                            : L"↑↓ select    ←→ / A change    B / F1 / L3+R3 close    (open: F1, or press both sticks in)", 56 * s, (float)h - 48 * s, w - 112 * s, 36 * s, 18 * s,
+                text(travel ? (L"↑↓ select    " + btn('A') + L" go    " + btn('B') + L" / " + btn('L') + L" close    (open: " + btn('L') + L" in town)").c_str()
+                            : (L"↑↓ select    ←→ / " + btn('A') + L" change    " + btn('B') + L" / F1 / L3+R3 close    (open: F1, or press both sticks in)").c_str(), 56 * s, (float)h - 48 * s, w - 112 * s, 36 * s, 18 * s,
                      k_grey, DWRITE_FONT_WEIGHT_NORMAL);
             });
         }
@@ -931,9 +993,67 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1) {
         layer_hide(g_hint_layer);
     }
 
+    static bool backlog_drawn = false;
+    if (backlog && visible) {
+        if (dirty || !backlog_drawn) {
+            const int w = std::min((int)(1500 * s), (int)cr.right - (int)(40 * s)), h = (int)((cr.bottom - cr.top) * 0.86f);
+            const float size = 24 * s, line_h = size * 1.38f, pad = 18 * s, top_y = 120 * s, foot = 70 * s;
+            const int cpl = std::max(20, (int)((w - 160 * s) / (size * 0.5f)));
+            layer_show(g_backlog_layer, org.x + (cr.right - w) / 2, org.y + (cr.bottom - h) / 2, w, h, [&] {
+                fill(0, 0, (float)w, (float)h, 18 * s, D2D1::ColorF(0.05f, 0.06f, 0.08f, 0.95f));
+                fill(0, 0, 10 * s, (float)h, 4 * s, k_lime);
+                text(L"BACKLOG", 48 * s, 24 * s, 600 * s, 56 * s, 36 * s, k_white, DWRITE_FONT_WEIGHT_BOLD);
+                text(L"TMSRecomp", 48 * s, 74 * s, 600 * s, 30 * s, 18 * s, k_lime);
+                // from the bottom line upward while they fit
+                float y = (float)h - foot;
+                int first = bl_pos + 1;
+                for (int i = bl_pos; i >= 0; i--) {
+                    const std::wstring sp = widen(bl[i].speaker), tx = widen(bl[i].text);
+                    const float bh = pad * 2 + line_h * (wrap_lines(tx, cpl) + (sp.empty() ? 0 : 1));
+                    if (y - bh < top_y && i != bl_pos) break;
+                    y -= bh, first = i;
+                    if (i % 2 == 0) fill(32 * s, y + 4 * s, w - 64 * s, bh - 8 * s, 10 * s, k_row);
+                    if (i == bl_pos) fill(32 * s, y + 4 * s, 6 * s, bh - 8 * s, 3 * s, k_lime);  // selected: A replays its voice
+                    float ty = y + pad;
+                    if (!bl[i].voice.empty()) text(i == bl_pos ? (L"♪ " + btn('A')).c_str() : L"♪", w - 150 * s, ty, 90 * s, line_h, size, i == bl_pos ? k_lime : k_grey, DWRITE_FONT_WEIGHT_BOLD);
+                    if (!sp.empty()) text(sp.c_str(), 64 * s, ty, w - 220 * s, line_h, size, k_lime, DWRITE_FONT_WEIGHT_BOLD), ty += line_h;
+                    text(tx.c_str(), 64 * s, ty, w - 128 * s, bh - pad * 2 - (sp.empty() ? 0 : line_h), size, k_white, DWRITE_FONT_WEIGHT_NORMAL);
+                }
+                if (first > 0) text(L"▲", w - 80 * s, 70 * s, 40 * s, 36 * s, 22 * s, k_lime);
+                if (bl_pos < (int)bl.size() - 1) text(L"▼", w - 80 * s, (float)h - foot - 4 * s, 40 * s, 36 * s, 22 * s, k_lime);
+                text((L"↑↓ select    " + btn('A') + L" replay voice (♪)    " + btn('B') + L" / R3 / Tab close    (open: R3 or Tab while a message is shown)").c_str(), 56 * s, (float)h - 52 * s,
+                     w - 112 * s, 36 * s, 18 * s, k_grey, DWRITE_FONT_WEIGHT_NORMAL);
+            });
+        }
+        backlog_drawn = true;
+    } else {
+        layer_hide(g_backlog_layer);
+        backlog_drawn = false;
+    }
+
+    // "R3 Log" prompt left of the game's R1 Hide / Auto / FFWD pills (1080p layout, measured 12-03) while a message is up
+    if (!backlog && !menu && !confirm && visible && backlog_active()) {
+        const int w = (int)(180 * s), h = (int)(36 * s);
+        const int px = org.x + ui_left + (int)(790 * s), py = org.y + ui_bottom - (int)(68 * s);
+        static int lp_x = 0, lp_y = 0;
+        const bool redraw = !g_log_prompt_layer.shown || g_log_prompt_layer.w != w || px != lp_x || py != lp_y;
+        lp_x = px, lp_y = py;
+        if (redraw)
+            layer_show(g_log_prompt_layer, px, py, w, h, [&] {
+                fill(0, 0, (float)w, (float)h, h / 2.0f, D2D1::ColorF(0.86f, 0.87f, 0.88f, 0.92f));
+                fill(6 * s, 5 * s, 40 * s, h - 10 * s, 5 * s, k_white);
+                text(L"R3", 6 * s, 0, 40 * s, (float)h, 17 * s, D2D1::ColorF(0.35f, 0.36f, 0.38f, 1), DWRITE_FONT_WEIGHT_BOLD,
+                     DWRITE_TEXT_ALIGNMENT_CENTER);
+                text(L"Log", 46 * s, 0, w - 52 * s, (float)h, 22 * s, D2D1::ColorF(0.40f, 0.41f, 0.43f, 1),
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+            });
+    } else {
+        layer_hide(g_log_prompt_layer);
+    }
+
     // the game sees no buttons while a menu is open, nor the button that closed it until everything is released
     if (swallow && !buttons) swallow = false;
-    return menu || confirm || swallow;
+    return menu || confirm || swallow || backlog;
 }
 
 #ifdef _WIN32

@@ -90,9 +90,19 @@ bool pad_pressed_now();  // ui.cpp: the latest pad read had a new button press
 void ui_set_fullscreen(bool on);  // ui.cpp: borderless fullscreen on / window
 // overlay.cpp: in-game settings menu (F1, L3 + R3) and the title screen exit. The UI thread passes the host pad state;
 // true = a menu has the input (the game gets no buttons).
-bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1);
+bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1, bool tab = false);
 void overlay_title_seen();  // hle_sys.cpp: the title scene updated this frame
 void overlay_camp_seen();   // hle_sys.cpp: the camp menu updated this frame
+// backlog.cpp: dialogue backlog (setting dialogue_log): the message window's last lines, shown by overlay.cpp
+struct BacklogLine { std::string speaker, text, voice; };  // UTF-8; voice = file stem from the line's voice tag (or empty)
+bool pack_file(const std::string& pack, const std::string& inner, std::vector<uint8_t>& out);  // hle_fs.cpp: one file from romfs/Pack/<pack>.cpk
+void voice_replay(const std::string& stem);  // ext_bgm.cpp: play Sound/Voice/Jp/<stem>.adx over the game audio (backlog A); "" stops
+bool voice_replaying();
+constexpr size_t kBacklogMax = 50;
+void backlog_scan_widgets(uint32_t ui_manager);  // hle_sys.cpp ui_manager_update, every frame
+bool backlog_active();                 // a message window is up (R3 / Tab open the backlog then)
+uint32_t backlog_serial();             // changes with every recorded line
+std::vector<BacklogLine> backlog_lines();  // oldest first
 bool overlay_take_title_request();  // hle_sys.cpp field_play_update: the user chose Return to Title (once)
 void overlay_roam_seen(bool town);  // hle_sys.cpp: the field free-roam state ran this frame (town = Tokyo Map allowed)
 void overlay_request_map();         // F1 menu "Open Tokyo Map" / NX_CONTROL "lmap"

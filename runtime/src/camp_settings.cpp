@@ -106,6 +106,7 @@ const PageRow k_pages[6][11] = {
         {L"SP gauge multiplier", true, "Special (SP) gauge gain from hits and dodges x N."},
         {L"SP from own actions", false, "On: the SP gauge also grows when your party acts. Off: only hits taken and dodges."},
         {L"Damage forecast", false, "Battle: the target's HP bar blinks the HP the action would take (no crits)."},
+        {L"Dialogue backlog", false, "R3 or Tab while a message is shown: the last 50 lines with who said them."},
     },
 };
 constexpr int kPcPages = (int)(sizeof k_pages / sizeof k_pages[0]);

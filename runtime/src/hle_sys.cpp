@@ -1344,6 +1344,7 @@ HLE_FN(ui_manager_update, "ui_manager_update") {
         memcpy(c->r, r, sizeof r);
     }
     const uint32_t m = c->r[0];
+    backlog_scan_widgets(m);  // dialogue backlog: message window up?
     if (fps_setting() != 30 && !ui_tick_due(m) && !pad_pressed_now()) { c->r[0] = 1; return; }
     w30_init();
     static const bool wlog = getenv("NX_UI_WLOG") != nullptr;

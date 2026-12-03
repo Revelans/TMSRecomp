@@ -690,12 +690,15 @@ static void poll_input() {
     static bool f1_prev = false;
     bool f1 = k[SDL_SCANCODE_F1] && !f1_prev;
     f1_prev = k[SDL_SCANCODE_F1];
+    static bool tab_prev = false;  // Tab opens / closes the dialogue backlog while a message is shown (it is also (-))
+    const bool tab = k[SDL_SCANCODE_TAB] && !tab_prev;
+    tab_prev = k[SDL_SCANCODE_TAB];
 #ifdef _WIN32
     void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
 #else
     void* hwnd = g_window;  // Linux: the menu is drawn into the frame (overlay.cpp), it only needs the window size
 #endif
-    const bool menu = hwnd && overlay_update(hwnd, p.buttons, p.ly, f1);
+    const bool menu = hwnd && overlay_update(hwnd, p.buttons, p.ly, f1, tab);
     g_menu_open = menu;
     if (menu) p = PadState{};
     const bool capture = mouse_cam && focus && !menu;  // F1 menu open / window in the background: the pointer is free

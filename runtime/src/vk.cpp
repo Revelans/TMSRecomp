@@ -446,7 +446,9 @@ static void init() {
     std::vector<VkExtensionProperties> have(next_n);
     enum_ext(phys, nullptr, &next_n, have.data());
     bool fault_ext = false;
-    for (auto& e : have) fault_ext |= !strcmp(e.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    // #11 test switch: device_fault = 0 (NX_DEVICE_FAULT=0) leaves VK_EXT_device_fault off (A/B on a GeForce 920MX)
+    const bool fault_want = !getenv("NX_DEVICE_FAULT") || atoi(getenv("NX_DEVICE_FAULT")) != 0;
+    for (auto& e : have) fault_ext |= fault_want && !strcmp(e.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
     bool cp_ext = false;  // debug only (NX_CHECKPOINTS): costs a little per draw
     for (auto& e : have) cp_ext |= getenv("NX_CHECKPOINTS") && !strcmp(e.extensionName, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     if (cp_ext && !fault_ext) dext[3] = dext[4];
@@ -476,6 +478,8 @@ static void init() {
     f2.features.shaderStorageImageExtendedFormats = VK_TRUE;  // SMAA writes the R11G11B10 frame (vk_replay.cpp)
     f2.features.pipelineStatisticsQuery = VK_TRUE;
     f2.features.robustBufferAccess = VK_TRUE;  // out-of-range buffer reads return 0 instead of faulting, like Maxwell
+    // #11 test switch: robust = 0 (NX_ROBUST=0) turns it off (NVIDIA: robust access can cost GPU time; may draw wrong)
+    if (getenv("NX_ROBUST") && atoi(getenv("NX_ROBUST")) == 0) f2.features.robustBufferAccess = VK_FALSE, log("vk: robustBufferAccess off (NX_ROBUST=0, test)");
     // PORTABILITY (user rule 11-10): ask only for what this GPU has. Required features / extensions missing -> a clear message
     // (update the driver) instead of a failed vkCreateDevice; optional ones are switched off with a log line.
     {

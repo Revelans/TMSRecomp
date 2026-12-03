@@ -1,6 +1,6 @@
 #pragma once
 // Release version (the launcher compares it with GitHub release tags).
-static const char k_version[] = "0.2.1";  // 0.1.0 beta = first public release (tag v0.1.0-beta)
+static const char k_version[] = "0.2.2";  // 0.1.0 beta = first public release (tag v0.1.0-beta)
 
 // Keyboard / mouse bindings (ui.cpp poll_input, launcher Game page): settings.ini key_<name> = up to 3 names, comma
 // separated; "none" = unbound. Names: SDL key names (K, Return, Left Shift, Keypad 4...), Mouse1..Mouse5, WheelUp / WheelDown.
@@ -63,6 +63,7 @@ static const char k_default_settings[] =
     "; weak_hint = 1: the battle skill list shows WEAK next to skills a known foe weakness takes (default 0)\n"
     "; sp_from_actions = 1: the Special (SP) gauge also grows when a party member acts, not only when hit or dodging (default 0)\n"
     "; damage_forecast = 1: the target panel's HP gauge blinks the part of the foe's HP the action would take (default 0)\n"
+    "; dialogue_log = 0: no dialogue backlog (default 1: R3 or Tab while a message is shown lists the last 50 lines)\n"
     "; all_difficulties = 1: all five difficulties selectable (default 0: Friendly / Lunatic locked until the game unlocks them)\n"
     "; ko_revive = 1: members who fell get up with 1 HP once a battle is won or escaped (default 0: they stay down)\n"
     "; upscaler: fsr1 (default: edge-adaptive upscale when res is below the window size) or bilinear\n"

@@ -139,6 +139,11 @@ struct Adx {
         fseek(fp, 0, SEEK_SET);
         const bool rd = fread(f.data(), 1, f.size(), fp) == f.size();
         fclose(fp);
+        return rd && parse(path);
+    }
+    bool open_bytes(std::vector<uint8_t> bytes, const std::string& name) { f.swap(bytes); return parse(name); }
+    bool parse(const std::string& path) {
+        const bool rd = true;
         auto be16 = [&](size_t o) { return (uint32_t)f[o] << 8 | f[o + 1]; };
         auto be32 = [&](size_t o) { return be16(o) << 16 | be16(o + 2); };
         if (!rd || f.size() < 0x40 || be16(0) != 0x8000 || f[4] != 3 || f[6] != 4 || f[7] < 1 || f[7] > 2) return false;
@@ -221,6 +226,8 @@ struct Voice {
     }
 };
 std::shared_ptr<Voice> g_voice;  // playing (g_lock)
+std::shared_ptr<Voice> g_replay;  // backlog voice replay (g_lock), mixed on top of everything
+uint32_t g_replay_gen = 0;        // newest replay request (g_lock): a slower older load does not start late
 std::string g_battle_series;     // series of the battle track playing (victory pairing)
 bool g_active = false;           // a custom battle or victory track owns the music (g_lock)
 
@@ -292,15 +299,59 @@ void rt::custom_bgm_stop(const char* why) {
 bool rt::custom_bgm_active() { std::lock_guard<std::mutex> l(g_lock); return g_active; }
 
 // hle_audio.cpp feeder: add the custom music to n stereo s16 frames at 48 kHz
+static void mix_voice(std::shared_ptr<Voice>& slot, int16_t* out, uint32_t n, float gain);
 void rt::custom_bgm_mix(int16_t* out, uint32_t n) {
+    std::shared_ptr<Voice> v, r;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        v = g_voice, r = g_replay;
+    }
+    if (r) mix_voice(g_replay, out, n, r->norm);
+    if (!v) return;
+    const char* ve = getenv("NX_CUSTOM_BGM_VOLUME");
+    mix_voice(g_voice, out, n, (ve ? std::clamp(atoi(ve), 0, 10) : 7) / 7.0f * v->norm);
+}
+
+// Backlog voice replay (reddit Ceiyne 12-03): the line's voice file from pack_040_sound, decoded here and mixed into the
+// game's output like the custom music, so the game's own sound state is never touched. Loudness: VOICE_GAIN = the
+// game's voice level in its output relative to the file (measured, see NOTES "backlog voice replay").
+constexpr float VOICE_GAIN = 0.3f;  // 12-03 vr1: 0.5 gave ~2300 RMS while playing vs the game's voiced dialogue ~1100-1300
+void rt::voice_replay(const std::string& stem) {
+    uint32_t gen;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        gen = ++g_replay_gen;
+        if (g_replay) g_replay->fade_step = 1.0f / 2400;  // 50 ms fade out of the one playing
+    }
+    if (stem.empty() || stem.find_first_of("/\\.") != std::string::npos) return;
+    std::thread([stem, gen] {  // file read off the game / input thread
+        std::vector<uint8_t> bytes;
+        auto v = std::make_shared<Voice>();
+        if (!rt::pack_file("pack_040_sound", "Sound/Voice/Jp/" + stem + ".adx", bytes) || !v->adx.open_bytes(std::move(bytes), stem)) {
+            log("backlog: voice %s not found", stem.c_str());
+            return;
+        }
+        const char* ge = getenv("NX_VOICE_REPLAY_GAIN");  // debug: loudness measurements
+        v->norm = ge ? (float)atof(ge) : VOICE_GAIN;
+        std::lock_guard<std::mutex> l(g_lock);
+        if (gen != g_replay_gen) return;  // another line was asked for meanwhile
+        g_replay = v;
+        log("backlog: voice replay %s (%u Hz, %u ch, %.1f s)", stem.c_str(), v->adx.rate, v->adx.ch, v->adx.total / (double)v->adx.rate);
+    }).detach();
+}
+bool rt::voice_replaying() {
+    std::lock_guard<std::mutex> l(g_lock);
+    return g_replay != nullptr;
+}
+
+// add one Voice to n stereo frames at 48 kHz; clears `slot` (under g_lock) when it has finished or faded out
+static void mix_voice(std::shared_ptr<Voice>& slot, int16_t* out, uint32_t n, float gain) {
     std::shared_ptr<Voice> v;
     {
         std::lock_guard<std::mutex> l(g_lock);
-        v = g_voice;
+        v = slot;
     }
     if (!v) return;
-    const char* ve = getenv("NX_CUSTOM_BGM_VOLUME");
-    const float gain = (ve ? std::clamp(atoi(ve), 0, 10) : 7) / 7.0f * v->norm;
     const double step = (double)v->adx.rate / 48000;
     if (!v->primed) {
         v->primed = true;
@@ -321,6 +372,6 @@ void rt::custom_bgm_mix(int16_t* out, uint32_t n) {
     if (v->done) v->fade = 0;
     if (v->fade <= 0) {
         std::lock_guard<std::mutex> l(g_lock);
-        if (g_voice == v) g_voice = nullptr;
+        if (slot == v) slot = nullptr;
     }
 }

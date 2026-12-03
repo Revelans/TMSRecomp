@@ -143,7 +143,7 @@ struct Setting {
     std::vector<Opt> opts;  // DROP; TOGGLE: {off, on}
     float lo = 0, hi = 0, step = 0;
 };
-enum { FPS, RES, WINDOW, PRESENT, POST, WALK, MUTE, TEXPACK, TEXDUMP, FXAA, FSR3Q, PADICONS, SHARPEN, UPSCALER, BGM, MSAA, DLSSP, MAPREV, FIELDCOS, ALLDIFF, ASPECT, UWFILL, BTNLAYOUT, RESMARK, MOUSECAM, MOUSESENS, MOUSEINV, BTLBUTTONS, LANGUAGE, NGPREQ, MOVIEFB, MOVIEGPU, AUTO30, CROWD, SHADOWD, DMGFORECAST, WEAKHINT, HDR, HDRPAPER, HDRPEAK, SCENERES, HDRBOOST, HDRCOLOR, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_L, PAD_R, PAD_ZL, PAD_ZR, PAD_PLUS, PAD_MINUS, PAD_L3, PAD_R3, NSET };
+enum { FPS, RES, WINDOW, PRESENT, POST, WALK, MUTE, TEXPACK, TEXDUMP, FXAA, FSR3Q, PADICONS, SHARPEN, UPSCALER, BGM, MSAA, DLSSP, MAPREV, FIELDCOS, ALLDIFF, ASPECT, UWFILL, BTNLAYOUT, RESMARK, MOUSECAM, MOUSESENS, MOUSEINV, BTLBUTTONS, LANGUAGE, NGPREQ, MOVIEFB, MOVIEGPU, AUTO30, CROWD, SHADOWD, DMGFORECAST, DIALOGLOG, WEAKHINT, HDR, HDRPAPER, HDRPEAK, SCENERES, HDRBOOST, HDRCOLOR, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_L, PAD_R, PAD_ZL, PAD_ZR, PAD_PLUS, PAD_MINUS, PAD_L3, PAD_R3, NSET };
 // controller remap choices (ui.cpp pad_map): positions, so the names fit Switch, PlayStation and Xbox pads alike
 static const std::vector<Opt> k_pad_opts = {{"default", L"Default"}, {"south", L"Bottom (A / \u2715)"},
     {"east", L"Right (B / \u25cb)"}, {"west", L"Left (X / \u25a1)"}, {"north", L"Top (Y / \u25b3)"}, {"lb", L"LB / L1"},
@@ -289,6 +289,10 @@ static const Setting k_set[NSET] = {
     {"damage_forecast", "0", TOGGLE, L"Damage forecast",
      L"In battle, while you pick a target, the HP gauge in its target panel blinks the part the action would take (a hit "
      L"without a critical, average damage; the game's own calculation). Also in the in-game menu (F1 / L3 + R3).",
+     {{"0", L"Off"}, {"1", L"On"}}},
+    {"dialogue_log", "1", TOGGLE, L"Dialogue backlog",
+     L"While a message is shown (story scenes, talks), R3 or Tab opens the last 50 lines with who said them, for a line "
+     L"skipped by a fast press. Also in the in-game menu (F1 / L3 + R3).",
      {{"0", L"Off"}, {"1", L"On"}}},
     {"weak_hint", "0", TOGGLE, L"WEAK in the skill list",
      L"In battle the skill list shows WEAK next to a skill when a foe on the field is weak to it and you already know "
@@ -2444,7 +2448,7 @@ static void draw_page_body() {
         section(L"FIELD", x, y + 8, w);
         y += 46;
         y += row(WALK, x, y, w);
-        for (int i : {MAPREV, FIELDCOS, NGPREQ}) y += row(i, x, y, w);
+        for (int i : {MAPREV, FIELDCOS, NGPREQ, DIALOGLOG}) y += row(i, x, y, w);
         section(L"BATTLE", x, y + 8, w);
         y += 46;
         for (int i : {ALLDIFF, RESMARK, WEAKHINT, DMGFORECAST, BTLBUTTONS}) y += row(i, x, y, w);

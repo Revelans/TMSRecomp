@@ -360,6 +360,45 @@ static bool crilayla(const std::vector<uint8_t>& src, std::vector<uint8_t>& out)
     }
     return !bad;
 }
+
+// One file from a game pack, e.g. ("pack_040_sound", "Sound/Voice/Jp/EVT_m1033_01_0001_pc1002.adx") for the backlog's
+// voice replay. The pack's TOC is indexed once (lower-case inner path) and the pack stays open. Any thread.
+// shortcut: base <data>/romfs only (romfs / loose-file mods of that pack are not looked at); a mod that swaps voice files
+// would replay the original. Upgrade: resolve through rom_roots() + vcpk_for() like the game's own opens.
+bool rt::pack_file(const std::string& pack, const std::string& inner, std::vector<uint8_t>& out) {
+    struct Ent { uint64_t off, fsz, esz; };
+    struct Pack { FileH h = k_bad_file; std::map<std::string, Ent> files; };
+    static std::mutex lock;
+    static std::map<std::string, Pack> packs;
+    std::lock_guard<std::mutex> l(lock);
+    auto [it, fresh] = packs.try_emplace(pack);
+    Pack& p = it->second;
+    if (fresh) {
+        p.h = open_ro(fs::path(g_data_dir) / "romfs" / "Pack" / (pack + ".cpk"));
+        std::vector<uint8_t> head(0x800), toc;
+        Utf hu, tu;
+        auto hc = [&](const char* n) -> uint64_t { const Utf::Col* c = hu.col(n); return c && c->st == 0x50 ? hu.get(0, c) : 0; };
+        bool ok = p.h != k_bad_file && pread_all(p.h, 0, head.data(), head.size()) && !memcmp(head.data(), "CPK ", 4) &&
+                  hu.parse(head.data() + 0x10, head.size() - 0x10);
+        if (ok) toc.resize(hc("TocSize")), ok = hc("TocOffset") && toc.size() > 0x10 && pread_all(p.h, hc("TocOffset"), toc.data(), toc.size()) && tu.parse(toc.data() + 0x10, toc.size() - 0x10);
+        const Utf::Col *cdir = ok ? tu.col("DirName") : nullptr, *cname = ok ? tu.col("FileName") : nullptr, *cfs = ok ? tu.col("FileSize") : nullptr,
+                       *ces = ok ? tu.col("ExtractSize") : nullptr, *coff = ok ? tu.col("FileOffset") : nullptr;
+        if (!ok || !cname || !cfs || !ces || !coff) { log("fs: %s.cpk: no readable file table", pack.c_str()); return false; }
+        for (uint32_t r = 0; r < tu.nrows; r++) {
+            std::string dir = cdir && cdir->st == 0x50 ? tu.str((uint32_t)tu.get(r, cdir)) : std::string();
+            if (dir == "<NULL>") dir.clear();
+            const std::string name = tu.str((uint32_t)tu.get(r, cname));
+            p.files[lower(dir.empty() ? name : dir + "/" + name)] = {tu.get(r, coff) + 0x800, tu.get(r, cfs), tu.get(r, ces)};
+        }
+    }
+    auto f = p.files.find(lower(inner));
+    if (f == p.files.end() || f->second.fsz > (64u << 20)) return false;
+    std::vector<uint8_t> buf((size_t)f->second.fsz);
+    if (!pread_all(p.h, f->second.off, buf.data(), buf.size())) return false;
+    if (f->second.esz == f->second.fsz) { out.swap(buf); return true; }
+    return crilayla(buf, out) && out.size() == f->second.esz;
+}
+
 // every pack in <data>/romfs/Pack (movies only with all) -> <data>/dump/<pack>/<path>; files already there at the right
 // size are skipped (a stopped dump continues). Progress on stdout. Returns the process exit code.
 int rt::cpk_dump(const std::string& data, bool all, const std::string& only) {

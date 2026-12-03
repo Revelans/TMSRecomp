@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.1](#whats-new-in-v021)
+- [What's new in v0.2.2](#whats-new-in-v022)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -164,7 +164,21 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.1
+## What's new in v0.2.2
+
+- **Dialogue backlog:** while a message is shown, R3 or Tab lists the last 50 lines with who said them (thanks
+  UchiLazuli on Reddit). Lines with a voice show a ♪: select one with ↑↓ and press confirm (○ / A) to hear it again
+  (thanks Ceiyne). Setting `dialogue_log` (on by default).
+- **Itsuki can sit out:** in camp > Casting, Itsuki can now be swapped to the Sub Cast like everyone else; the padlock is
+  gone (thanks SuperMarioo02). Tested: story boss battles, Sessions / Duo Arts, saving and loading with him benched.
+  > **Warning:** the game was made with Itsuki always in the party. Benching him may still cause problems in some
+  > battle events that were not tested. **Always keep a backup of your save** before benching him, and put him back
+  > in the party if a battle event misbehaves.
+- Our own menus (F1 menu, backlog, Tokyo Map list) name the buttons like your Button icons setting (PlayStation ○ / ×,
+  Xbox B / A) instead of always A / B.
+- This update changes the game code: after **Update**, the Setup page rebuilds `game.dll` by itself (a few minutes).
+
+### v0.2.1
 
 - **Fixed:** glow halos around lights and objects showed as blocks with MSAA off, FSR 3 or DLSS (issue #25, thanks
   TrishaCat).
@@ -314,6 +328,7 @@ stored in `settings.ini` next to `tms.exe` as `key = value`; any key can also be
 | `exp_rate`, `money_rate`, `mastery_rate`, `stage_rank_rate`, `sp_gauge_rate` | 1 (default) and up (stage rank and SP gauge 1..5) | multipliers |
 | `sp_from_actions` | 0 (default), 1 | the Special (SP) gauge also fills when a party member acts, not only when hit or dodging |
 | `damage_forecast` | 0 (default), 1 | battle: the target's HP bar blinks the HP the selected action would take (no critical hits) |
+| `dialogue_log` | 1 (default), 0 | dialogue backlog: R3 or Tab while a message is shown lists the last 50 lines with who said them; confirm on a ♪ line replays its voice |
 | `sub_exp`, `exp_gap` | 1 / 0 | gameplay extras |
 | `levelup_refill`, `ko_revive`, `item_max99`, `guard_regen`, `first_strike`, `attack_session`, `weak_hint` | 0 (default), 1 | gameplay extras the original game does not have |
 | `random_battle_bgm` | 0 off, 1 game tracks, 2 custom, 3 mixed | with `custom_bgm_dir`, `custom_bgm_volume` (0 .. 10) |

@@ -29,13 +29,28 @@ NORETURN = {
 }
 
 
+# Instruction words changed before lifting: {address: (original word, new word)}. TMS #FE Encore 1.0.0 main.
+# Casting menu (camp, 0x3382d4): Itsuki (member id 1) is locked in the main cast; `cmp id, #1` -> `#0xff` (no member
+# has that id) lets him be picked and swapped like the others (12-03 user request, NOTES "Casting: Itsuki unlocked").
+CODE_PATCHES = {
+    0x338554: (0x03500001, 0x035000FF),  # swap confirm: cmpeq r0, #1
+    0x338be8: (0xE3510001, 0xE35100FF),  # main cast pick: cmp r1, #1
+    0x33a8d8: (0xE3500001, 0xE35000FF),  # Casting card draw: padlock sprite 0xb532c48 on main-cast id 1 (Itsuki)
+}
+
+
 class Image:
     def __init__(self, d):
         with open(os.path.join(d, "layout.json")) as f:
             self.L = json.load(f)
         with open(os.path.join(d, "image.bin"), "rb") as f:
-            self.img = f.read()
+            self.img = bytearray(f.read())
         self.base = self.L["image_base"]
+        for a, (old, new) in CODE_PATCHES.items():
+            if self.word(a) == old:
+                struct.pack_into("<I", self.img, a - self.base, new)
+            else:
+                print(f"code patch 0x{a:x} skipped: word 0x{self.word(a):08x}, expected 0x{old:08x}", file=sys.stderr)
         self.texts = [tuple(m["text"]) for m in self.L["modules"]]
 
     def word(self, a):
