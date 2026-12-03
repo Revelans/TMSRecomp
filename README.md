@@ -253,7 +253,7 @@ pick the file you downloaded.
 
 | Extra | What it does | Where to get it |
 |---|---|---|
-| English patch & uncensor | English voices and uncensored outfits / art (community patches) | the patch's own page; the Guide links it |
+| English patch & uncensor | English voices and uncensored outfits / art (community patches) | [GameBanana mod 676474](https://gamebanana.com/mods/676474) by Gaprelrose: download the **English** set, not the Spanish (espanol) ones; the Guide's **Open patch page** opens it too |
 | UHD textures | AI-upscaled textures, 4x (`TMSRecomp-UHD` ZIP) | link in the release notes |
 | 4K movies | 4K story movies and camp menu backgrounds (`TMSRecomp-MovieHD` ZIP) | link in the release notes |
 | Your own battle music | random battle tracks from your own `.adx` files (for example a Persona 5 Royal music mod) | your own files |
