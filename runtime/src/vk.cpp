@@ -446,8 +446,9 @@ static void init() {
     std::vector<VkExtensionProperties> have(next_n);
     enum_ext(phys, nullptr, &next_n, have.data());
     bool fault_ext = false;
-    // #11 test switch: device_fault = 0 (NX_DEVICE_FAULT=0) leaves VK_EXT_device_fault off (A/B on a GeForce 920MX)
-    const bool fault_want = !getenv("NX_DEVICE_FAULT") || atoi(getenv("NX_DEVICE_FAULT")) != 0;
+    // VK_EXT_device_fault only names the cause of a device loss, so it is off unless device_fault = 1 (NX_DEVICE_FAULT=1):
+    // #11 (GeForce 920MX) boot loading took ~30 s with it on, 7 s at most with it off
+    const bool fault_want = getenv("NX_DEVICE_FAULT") && atoi(getenv("NX_DEVICE_FAULT")) != 0;
     for (auto& e : have) fault_ext |= fault_want && !strcmp(e.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
     bool cp_ext = false;  // debug only (NX_CHECKPOINTS): costs a little per draw
     for (auto& e : have) cp_ext |= getenv("NX_CHECKPOINTS") && !strcmp(e.extensionName, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
@@ -560,7 +561,7 @@ static void init() {
         g_checkpoint_data = (PFN_vkGetQueueCheckpointDataNV)gipa(g_inst, "vkGetQueueCheckpointDataNV");
         log("vk: diagnostic checkpoints on");
     }
-    log("vk: device fault reporting %s", fault_ext ? "on" : "unavailable");
+    log("vk: device fault reporting %s", fault_ext ? "on" : fault_want ? "unavailable" : "off (device_fault = 1 turns it on)");
     vkGetDeviceQueue(dev, qfam, 0, &queue);
     if (nq == 2) vkGetDeviceQueue(dev, qfam, 1, &g_present_queue);
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,

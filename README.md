@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.2](#whats-new-in-v022)
+- [What's new in v0.2.3](#whats-new-in-v023)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -145,6 +145,8 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
   the F1 menu.
 - **3D models in video memory** (on by default, `vb_vram`): the game's unchanged model data is copied to video memory
   instead of being read over the PCIe bus every frame: about half the GPU time in big areas such as the Shibuya crosswalk.
+  Since v0.2.3 the per-frame data (uniforms `ubo_vram`, index lists `ib_vram`, GPU-only buffers such as character
+  skinning `sb_vram`) goes to video memory too. All on by default on Windows; `= 0` in `settings.ini` turns one off.
 - **HDR** (HDR screens, Windows HDR on): HDR highlights lifts the bright parts of the 3D scene toward your screen's peak
   (like AutoHDR) and HDR colour makes it more vivid; menus and text stay at normal white.
 - **Keyboard and mouse**: every button can be rebound (up to 3 keys each, mouse buttons and wheel too), and the mouse
@@ -164,7 +166,19 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.2
+## What's new in v0.2.3
+
+- **Much faster on weak and laptop graphics cards** (issue #11): the graphics card no longer reads the game's per-frame
+  data over the PCIe bus; it now sits in video memory. GPU time per frame drops by about 45% here (RTX 5070 Ti), and a
+  GeForce 920MX laptop went from 16-24 FPS to a steady 30 FPS at 100% 3D resolution, using 50-65% of its GPU at 720p
+  (thanks Shiranami for testing). Windows only for now. If you see flickering or wrong models, set `ubo_vram = 0`,
+  `ib_vram = 0` or `sb_vram = 0` in `settings.ini` and tell us which one fixed it.
+- **Faster boot on some PCs:** Vulkan device-fault reporting is now off by default (a 920MX took 30 s to load at boot,
+  now 7 s). `device_fault = 1` turns it back on for crash reports.
+- **Linux audio:** PulseAudio is now the default with a bigger buffer, against crackles on Steam Deck (issue #22).
+- The launcher's Guide has an **Open patch page** button for the English patch & uncensor (GameBanana 676474).
+
+### v0.2.2
 
 - **Dialogue backlog:** while a message is shown, R3 or Tab lists the last 50 lines with who said them (thanks
   UchiLazuli on Reddit). Lines with a voice show a ♪: select one with ↑↓ and press confirm (○ / A) to hear it again

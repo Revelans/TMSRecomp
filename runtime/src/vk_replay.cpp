@@ -1543,6 +1543,172 @@ static bool g_log_bindings = false;
 // reaches uniform buffers past the 8 hardware slots this way), storage buffer i at c0 + 0x310 + 16 i. Graphics stages
 // (measured on forward+ material fragment shaders, which read the light list the game binds as storage buffer 0):
 // storage buffer i at c0 + 0x510 + 16 i.
+// #11 (sb_vram = 0 / NX_SB_VRAM=0 off): GPU-only storage buffers in video memory. A storage range (64 KB..64 MB) the CPU left alone
+// for 3 frames gets a device-local mirror (one copy from system RAM); from then on every GPU use inside it (storage,
+// vertex, index, uniform binds, buffer copies, inline updates: all through gbuf) uses the mirror, so the GPU's own
+// writes stay consistent. The CPU never sees the GPU's writes there (nothing reads them back so far: the skinning
+// buffer). A CPU write later copies system RAM into the mirror again (CPU wins).
+struct SbMirror { uint64_t addr = 0, size = 0; VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkDeviceSize moff = 0, msize = 0; uint32_t gaddr = 0, gen = 0; uint64_t checked = ~0ull; uint8_t quiet = 0; bool dirty = false; };
+static std::map<uint64_t, SbMirror> g_sbm;   // live mirrors by guest address
+static std::map<uint64_t, SbMirror> g_sbc;   // candidates (no buffer yet)
+static uint64_t g_sbm_gen = 0, g_sbm_pgen = 0;
+struct SbDead { uint64_t serial; SbMirror m; };
+static std::vector<SbDead> g_sb_dead;  // freed at frame end once the GPU is past them (sb_frame_end)
+// pools were made again (loads): a mirror whose guest range is no longer the same pool memory is dropped, so new data
+// put there by the CPU is read from system RAM again (the write ticks of the old range would not see it)
+static void sb_check_pools() {
+    g_sbm_pgen = pool_gen();
+    for (auto it = g_sbm.begin(); it != g_sbm.end();) {
+        uint32_t off;
+        nvn::Pool* p = nvn::pool_of(it->first, &off);
+        if (p && p->addr + off == it->second.gaddr && (uint64_t)off + it->second.size <= p->size) { ++it; continue; }
+        log("vk: storage mirror %llx dropped (its pool changed)", (unsigned long long)it->first);
+        g_sb_dead.push_back({vk::gpu_recording_serial() + 1, it->second});
+        it = g_sbm.erase(it), g_sbm_gen++;
+    }
+    g_sbc.clear();
+}
+static void sb_frame_end() {
+    for (size_t i = 0; i < g_sb_dead.size();)
+        if (vk::gpu_wait(g_sb_dead[i].serial, 0)) {
+            vkDestroyBuffer(dev, g_sb_dead[i].m.buf, nullptr);
+            vk::free_mem(g_sb_dead[i].m.mem, g_sb_dead[i].m.moff, g_sb_dead[i].m.msize);
+            g_sb_dead[i] = g_sb_dead.back(), g_sb_dead.pop_back();
+        } else i++;
+}
+static bool sb_on() { static const bool on = (!getenv("NX_SB_VRAM") || atoi(getenv("NX_SB_VRAM")) != 0) && mem_write_ticks_ok(); return on; }
+static GuestBuffer gbuf(uint64_t addr, uint64_t need = 0) {
+    if (!g_sbm.empty() && g_sbm_pgen != pool_gen()) sb_check_pools();
+    if (!g_sbm.empty()) {
+        auto it = g_sbm.upper_bound(addr);
+        if (it != g_sbm.begin()) {
+            const SbMirror& m = std::prev(it)->second;
+            if (addr >= m.addr && addr + std::max<uint64_t>(need, 1) <= m.addr + m.size) return {m.buf, addr - m.addr, m.addr + m.size - addr};
+        }
+    }
+    return guest_buffer(addr, need);
+}
+static bool sb_cpu_written(SbMirror& m) {  // once per frame: did the CPU write the range since the last look?
+    if (m.checked == g_present_no) return false;
+    m.checked = g_present_no;
+    const uint32_t now = mem_write_tick(m.gaddr, (uint32_t)m.size, g_present_no);
+    const bool w = !m.gen || mem_written_tick(m.gaddr, (uint32_t)m.size) >= m.gen;
+    if (w) m.gen = now;
+    return w;
+}
+static void sb_copy_in(VkCommandBuffer cb, SbMirror& m) {  // system RAM -> mirror
+    GuestBuffer gb = guest_buffer(m.addr, m.size);
+    if (!gb.buf || gb.size < m.size) return;
+    const bool was = g_st.rendering;
+    g_break = "storage mirror";
+    end_rendering(cb);
+    VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &pre, 0, nullptr, 0, nullptr);
+    VkBufferCopy c{gb.offset, 0, m.size};
+    vkCmdCopyBuffer(cb, gb.buf, m.buf, 1, &c);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (was) begin_rendering(cb);
+}
+// a storage bind of [addr, addr + size): track it; mirror it once the CPU has left it alone for 3 frames
+static void sb_bind(VkCommandBuffer cb, uint64_t addr, uint64_t size) {
+    if (!sb_on() || size < (64u << 10) || size > (64u << 20)) return;
+    if (g_sbm_pgen != pool_gen()) sb_check_pools();
+    if (auto it = g_sbm.find(addr); it != g_sbm.end()) {
+        if (it->second.size >= size && sb_cpu_written(it->second)) {
+            static int n = 0;
+            if (n++ < 20) log("vk: storage mirror %llx (%llu KB): CPU wrote it, copied again", (unsigned long long)addr, (unsigned long long)(it->second.size >> 10));
+            sb_copy_in(cb, it->second);
+        }
+        return;
+    }
+    {  // inside another mirror: nothing to do
+        auto it = g_sbm.upper_bound(addr);
+        if (it != g_sbm.begin() && addr >= std::prev(it)->second.addr && addr + size <= std::prev(it)->second.addr + std::prev(it)->second.size) return;
+    }
+    SbMirror& c = g_sbc[addr];
+    if (c.size != size) {
+        uint32_t off;
+        nvn::Pool* p = nvn::pool_of(addr, &off);
+        if (!p) return;
+        c = SbMirror{}, c.addr = addr, c.size = size, c.gaddr = p->addr + off;
+    }
+    if (c.checked == g_present_no) return;
+    if (sb_cpu_written(c)) { c.quiet = 0; return; }
+    if (++c.quiet < 3) return;
+    for (auto& [a, m] : g_sbm) if (a < addr + size && addr < a + m.size) return;  // overlaps a mirror: leave it
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = size;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(dev, &bci, nullptr, &c.buf) != VK_SUCCESS) { g_sbc.erase(addr); return; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(dev, c.buf, &req);
+    c.mem = vk::alloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &c.moff);
+    c.msize = req.size;
+    VKC(vkBindBufferMemory(dev, c.buf, c.mem, c.moff));
+    SbMirror m = c;
+    g_sbc.erase(addr);
+    sb_copy_in(cb, m);
+    g_sbm[addr] = m;
+    g_sbm_gen++;
+    log("vk: storage mirror in video memory: %llx, %llu KB (%zu mirrors)", (unsigned long long)addr, (unsigned long long)(size >> 10), g_sbm.size());
+}
+// #11 (ubo_vram = 0 / NX_UBO_VRAM=0 off): uniform ranges streamed into video memory at bind time, as emulators do, instead of the
+// GPU reading them from system RAM over PCIe. Three 16 MB segments (one per frame) in device-local + host-visible
+// memory; the CPU copies each bound range in. Ranges the GPU itself writes (inline updates, storage aliases) stay in place.
+static bool vb_overlaps_gpu(uint64_t a, uint64_t n);
+struct UboRing { VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; uint8_t* p = nullptr; VkDeviceSize head = 0, end = 0; uint64_t serial[3] = {}, frame = ~0ull; int seg = 0; bool ok = false, tried = false; };
+static UboRing g_ur;
+static constexpr VkDeviceSize UR_SEG = 16u << 20;
+static bool vb_on();
+// needs the GPU-written ranges (vb_gpu_wrote, only kept while vertex data in video memory is on)
+static bool ubo_on() { static const bool on = (!getenv("NX_UBO_VRAM") || atoi(getenv("NX_UBO_VRAM")) != 0) && vb_on(); return on; }
+static bool ur_init() {
+    g_ur.tried = true;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = 3 * UR_SEG;
+    bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    if (vkCreateBuffer(dev, &bci, nullptr, &g_ur.buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(dev, g_ur.buf, &req);
+    int type = -1;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type < 0; i++)
+        if ((req.memoryTypeBits >> i & 1) && (mp.memoryTypes[i].propertyFlags & want) == want && mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size >= 4 * req.size) type = (int)i;
+    if (type < 0) { log("vk: uniform streaming off: no device-local host-visible memory"); return false; }
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, (uint32_t)type};
+    if (vkAllocateMemory(dev, &ai, nullptr, &g_ur.mem) != VK_SUCCESS) { log("vk: uniform streaming off: allocation failed"); return false; }
+    VKC(vkBindBufferMemory(dev, g_ur.buf, g_ur.mem, 0));
+    void* m = nullptr;
+    if (vkMapMemory(dev, g_ur.mem, 0, VK_WHOLE_SIZE, 0, &m) != VK_SUCCESS) return false;
+    g_ur.p = (uint8_t*)m;
+    log("vk: uniform streaming on: 3 x %llu MB in memory type %d (heap %u, %llu MB)", (unsigned long long)(UR_SEG >> 20), type, mp.memoryTypes[type].heapIndex,
+        (unsigned long long)(mp.memoryHeaps[mp.memoryTypes[type].heapIndex].size >> 20));
+    return true;
+}
+static bool ubo_stream(uint64_t addr, uint64_t range, VkDescriptorBufferInfo& out) {
+    if (!g_ur.tried) g_ur.ok = ur_init();
+    if (!g_ur.ok || !addr || !range || range > 65536 || vb_overlaps_gpu(addr, range)) return false;
+    if (g_ur.frame != g_present_no) {  // next segment; wait until the GPU is past its use 3 frames ago
+        g_ur.serial[g_ur.seg] = vk::gpu_recording_serial();
+        g_ur.seg = (g_ur.seg + 1) % 3;
+        if (g_ur.serial[g_ur.seg]) vk::gpu_wait(g_ur.serial[g_ur.seg]);
+        g_ur.head = g_ur.seg * UR_SEG, g_ur.end = g_ur.head + UR_SEG, g_ur.frame = g_present_no;
+    }
+    const VkDeviceSize al = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
+    const VkDeviceSize at = (g_ur.head + al - 1) / al * al;
+    if (at + range > g_ur.end) return false;
+    uint32_t off;
+    nvn::Pool* pl = nvn::pool_of(addr, &off);
+    if (!pl || (uint64_t)off + range > pl->size) return false;
+    memcpy(g_ur.p + at, GPTR(pl->addr + off), range);
+    g_ur.head = at + range;
+    out = {g_ur.buf, at, range};
+    return true;
+}
 static Binding global_binding(uint32_t nst, int32_t handle) {
     uint32_t slot = handle & 0xFF, off = (uint32_t)(handle >> 8) * 4;
     uint32_t sbase = nst == 5 ? 0x310 : 0x510;  // NVN stage 5 = compute
@@ -2114,7 +2280,7 @@ static VkDescriptorSet bind_resources(VkCommandBuffer cb, Combo* pv) {
                 Binding b = r.kind == 1 ? global_binding(nst, r.handle) : idx >= 0 && idx < 18 ? g_st.ubuf[nst][idx] : Binding{};
                 if (r.kind == 0 && r.slot == 1) b = {st.consts, st.consts_size};  // c1 = the shader's constant data
                 if (r.kind == 0 && nst == 0 && idx == 1 && b.addr) scene_cam_bind((uint32_t)b.addr, b.size);
-                GuestBuffer gb = guest_buffer(b.addr, b.size ? b.size : 65536);
+                GuestBuffer gb = gbuf(b.addr, b.size ? b.size : 65536);
                 if (!gb.buf) {
                     static std::set<std::pair<VkShaderModule, int>> told;
                     if (told.insert({st.module, r.slot}).second)
@@ -2145,7 +2311,9 @@ static VkDescriptorSet bind_resources(VkCommandBuffer cb, Combo* pv) {
                 uint64_t cap = r.kind == 0 ? 65536 : UINT64_MAX;  // uniform ranges stop at 64 KiB (maxUniformBufferRange)
                 uint64_t range = std::min<uint64_t>({b.size ? b.size : 65536, cap, gb.size ? gb.size : 65536});
                 bufs.push_back({gb.buf, gb.offset, range});
+                if (r.kind == 0 && b.addr && ubo_on()) ubo_stream(b.addr, range, bufs.back());
                 if (r.kind == 1 && b.addr) vb_gpu_wrote(b.addr, range);  // storage buffers may be written
+                if (r.kind == 1 && b.addr && sb_on()) { sb_bind(cb, b.addr, range); if (GuestBuffer m = gbuf(b.addr, range); m.buf != gb.buf) bufs.back() = {m.buf, m.offset, range}; }
                 w.descriptorType = r.kind == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 w.pBufferInfo = &bufs.back();
                 if (g_log_bindings) {
@@ -2473,7 +2641,7 @@ static void ui_edge_extend(VkCommandBuffer cb, const Cmd& k, const VkViewport& v
     vkCmdSetScissor(cb, 0, 1, &c2);
     vkCmdBindVertexBuffers(cb, 0, 1, &buf, &off);
     vkCmdDraw(cb, n, 1, 0, 0);
-    GuestBuffer gb = guest_buffer(g_st.vbuf[0].addr, g_st.vbuf[0].size);
+    GuestBuffer gb = gbuf(g_st.vbuf[0].addr, g_st.vbuf[0].size);
     if (gb.buf) vkCmdBindVertexBuffers(cb, 0, 1, &gb.buf, &gb.offset);
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
@@ -2535,7 +2703,7 @@ static void ui_grid_extend(VkCommandBuffer cb, const Cmd& k, const VkViewport& v
     vkCmdSetScissor(cb, 0, 1, &c2);
     vkCmdBindVertexBuffers(cb, 0, 1, &buf, &off);
     vkCmdDraw(cb, nv, 1, 0, 0);
-    GuestBuffer gb = guest_buffer(g_st.vbuf[0].addr, g_st.vbuf[0].size);
+    GuestBuffer gb = gbuf(g_st.vbuf[0].addr, g_st.vbuf[0].size);
     if (gb.buf) vkCmdBindVertexBuffers(cb, 0, 1, &gb.buf, &gb.offset);
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
@@ -2730,7 +2898,7 @@ static void vb_copy(VkCommandBuffer cb, VbEntry& e, const GuestBuffer& gb) {
     if (!e.buf) {
         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bci.size = e.size;
-        bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (vkCreateBuffer(dev, &bci, nullptr, &e.buf) != VK_SUCCESS) { e.buf = VK_NULL_HANDLE; return; }
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(dev, e.buf, &req);
@@ -2743,44 +2911,37 @@ static void vb_copy(VkCommandBuffer cb, VbEntry& e, const GuestBuffer& gb) {
     end_rendering(cb);
     VkBufferCopy c{gb.offset, 0, e.size};
     vkCmdCopyBuffer(cb, gb.buf, e.buf, 1, &c);
-    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT};
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     e.stale = false;
 }
 // before the draw's pass begins: per stream, decide system RAM or the copy (copying first when needed)
 static uint64_t g_vbs_us = 0, g_vbs_new = 0, g_vbs_checks = 0, g_vbs_pages = 0, g_vbs_harv = 0, g_vbs_harv_us = 0, g_vbs_look = 0;  // debug NX_VB_STATS
-static void vb_prepare(VkCommandBuffer cb) {
-    static const bool vbs = getenv("NX_VB_STATS") != nullptr;
-    const auto vbs_t0 = vbs ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    struct VbsEnd { bool on; std::chrono::steady_clock::time_point t; ~VbsEnd() { if (on) g_vbs_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count(); } } vbs_end{vbs, vbs_t0};
+// one range (a vertex stream or a draw's indices): its device-local copy, or null = system RAM this draw. c_* = the
+// caller's one-entry cache for the range.
+static VkBuffer vb_use(VkCommandBuffer cb, uint64_t addr, uint64_t size, uint64_t& c_addr, uint64_t& c_size, uint64_t& c_epoch, VbEntry*& c_e) {
     static const uint64_t cap = getenv("NX_VB_CAP_MB") ? strtoull(getenv("NX_VB_CAP_MB"), nullptr, 10) << 20 : std::min<uint64_t>(768ull << 20, vk::vram_bytes() / 5);
     static uint64_t copies_frame = ~0ull;
     static uint32_t copies = 0;
     if (copies_frame != g_present_no) copies_frame = g_present_no, copies = 0;
-    thread_local uint64_t c_addr[16], c_size[16], c_epoch[16];
-    thread_local VbEntry* c_e[16];
-    for (uint32_t s = 0; s < 16; s++) {
-        g_vb_use[s] = VK_NULL_HANDLE;
-        const uint64_t addr = g_st.vbuf[s].addr, size = g_st.vbuf[s].size;
-        g_vb_use_addr[s] = addr, g_vb_use_size[s] = size;
-        if (!addr || size < 1024 || size > (64u << 20)) continue;
+    {
         VbEntry* e;
-        if (c_e[s] && c_addr[s] == addr && c_size[s] == size && c_epoch[s] == g_vb_epoch) e = c_e[s];
+        if (c_e && c_addr == addr && c_size == size && c_epoch == g_vb_epoch) e = c_e;
         else {
             const uint64_t key = vb_key(addr, size);
             g_vbs_look++;
             auto it = g_vbc.find(key);
             if (it == g_vbc.end()) {
-                if (g_vbc.size() > 200000) continue;
+                if (g_vbc.size() > 200000) return VK_NULL_HANDLE;
                 it = g_vbc.emplace(key, VbEntry{}).first, g_vbs_new++;
                 it->second.addr = addr, it->second.size = size, it->second.gpu = vb_overlaps_gpu(addr, size);
             }
-            if (it->second.addr != addr || it->second.size != size) continue;  // hash collision: system RAM
+            if (it->second.addr != addr || it->second.size != size) return VK_NULL_HANDLE;  // hash collision: system RAM
             e = &it->second;
-            c_e[s] = e, c_addr[s] = addr, c_size[s] = size, c_epoch[s] = g_vb_epoch;
+            c_e = e, c_addr = addr, c_size = size, c_epoch = g_vb_epoch;
         }
         e->used = g_present_no;
-        if (e->gpu) continue;
+        if (e->gpu) return VK_NULL_HANDLE;
         if (e->checked != g_present_no) {  // once per frame: did the CPU write it?
             e->checked = g_present_no;
             if (e->pgen != pool_gen()) {  // pools are made again on loads: look the guest range up again
@@ -2789,7 +2950,7 @@ static void vb_prepare(VkCommandBuffer cb) {
                 e->pgen = pool_gen(), e->span_len = 0;
                 if (p) e->gaddr = p->addr + off, e->span_lo = p->addr, e->span_len = p->size;
             }
-            if (!e->span_len) continue;
+            if (!e->span_len) return VK_NULL_HANDLE;
             g_vbs_checks++, g_vbs_pages += size >> 12;
             const uint32_t now = mem_write_tick(e->gaddr, (uint32_t)size, g_present_no);  // its 2 MB chunks, once per frame
             const bool written = !e->gen || mem_written_tick(e->gaddr, (uint32_t)size) >= e->gen;
@@ -2798,18 +2959,46 @@ static void vb_prepare(VkCommandBuffer cb) {
                 if (++e->writes >= 3) e->dyn_until = g_present_no + 600, vb_release(*e);
             } else e->quiet = (uint8_t)std::min(e->quiet + 1, 200), e->writes = 0;
         }
-        if (g_present_no < e->dyn_until) continue;
-        if (e->buf && !e->stale) { g_vb_use[s] = e->buf; continue; }
-        if (e->quiet < 2 && !e->stale) continue;  // new or just written: system RAM this frame
-        if (copies >= 64 || (!e->buf && g_vb_bytes + e->size > cap)) continue;
-        GuestBuffer gb = guest_buffer(addr, size);
-        if (!gb.buf || gb.size < size) continue;
+        if (g_present_no < e->dyn_until) return VK_NULL_HANDLE;
+        if (e->buf && !e->stale) return e->buf;
+        if (e->quiet < 2 && !e->stale) return VK_NULL_HANDLE;  // new or just written: system RAM this frame
+        if (copies >= 64 || (!e->buf && g_vb_bytes + e->size > cap)) return VK_NULL_HANDLE;
+        GuestBuffer gb = gbuf(addr, size);
+        if (!gb.buf || gb.size < size) return VK_NULL_HANDLE;
         vb_copy(cb, *e, gb);
-        if (e->buf) g_vb_use[s] = e->buf, copies++;
+        if (e->buf) copies++;
+        return e->buf;
+    }
+}
+// #11: a draw's indices get a device-local copy too (ib_vram = 0 / NX_IB_VRAM=0 off); g_ib_use = that copy for (addr, size)
+static VkBuffer g_ib_use = VK_NULL_HANDLE;
+static uint64_t g_ib_use_addr = 0, g_ib_use_size = 0;
+static void vb_prepare(VkCommandBuffer cb, const Cmd& k) {
+    static const bool vbs = getenv("NX_VB_STATS") != nullptr;
+    const auto vbs_t0 = vbs ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    struct VbsEnd { bool on; std::chrono::steady_clock::time_point t; ~VbsEnd() { if (on) g_vbs_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count(); } } vbs_end{vbs, vbs_t0};
+    thread_local uint64_t c_addr[17], c_size[17], c_epoch[17];
+    thread_local VbEntry* c_e[17];
+    for (uint32_t s = 0; s < 16; s++) {
+        g_vb_use[s] = VK_NULL_HANDLE;
+        const uint64_t addr = g_st.vbuf[s].addr, size = g_st.vbuf[s].size;
+        g_vb_use_addr[s] = addr, g_vb_use_size[s] = size;
+        if (!addr || size < 1024 || size > (64u << 20)) continue;
+        g_vb_use[s] = vb_use(cb, addr, size, c_addr[s], c_size[s], c_epoch[s], c_e[s]);
+    }
+    static const bool ib = !getenv("NX_IB_VRAM") || atoi(getenv("NX_IB_VRAM")) != 0;
+    g_ib_use = VK_NULL_HANDLE, g_ib_use_addr = g_ib_use_size = 0;
+    if (ib && (k.op == OP_DRAW_INDEXED || k.op == OP_DRAW_INDEXED_INSTANCED) && k.a[1] != 0) {
+        const uint64_t addr = (uint64_t)k.a[4] << 32 | k.a[3], size = (uint64_t)k.a[2] << std::min<uint32_t>(k.a[1], 2);
+        if (addr && size && size <= (64u << 20)) {
+            g_ib_use_addr = addr, g_ib_use_size = size;
+            g_ib_use = vb_use(cb, addr, size, c_addr[16], c_size[16], c_epoch[16], c_e[16]);
+        }
     }
 }
 // frame end (vk::upscale_frame_end): free copies the GPU is done with; every ~5 s drop streams unused for ~20 s
 static void vb_frame_end() {
+    sb_frame_end();
     for (size_t i = 0; i < g_vb_dead.size();)
         if (vk::gpu_wait(g_vb_dead[i].serial, 0)) {
             vkDestroyBuffer(dev, g_vb_dead[i].buf, nullptr);
@@ -2897,7 +3086,7 @@ static void draw(VkCommandBuffer cb, const Cmd& k) {
         g_smaa_ran = (rt::fsr3_setting() && fsr3_in_place(cb, aa)) || smaa_in_place(cb, aa);  // FSR 3 unavailable: SMAA
         cbs_forget();  // FSR 3 / DLSS record into cb with their own state
     }
-    if (vb_on()) vb_prepare(cb);
+    if (vb_on()) vb_prepare(cb, k);
     begin_rendering(cb);
     if (!g_st.rendering) { g_skip[1]++; return; }
     static const bool pt_draws = getenv("NX_GPU_PASSES") && atoi(getenv("NX_GPU_PASSES")) >= 2;  // debug: per shader pair
@@ -3134,10 +3323,10 @@ static void draw(VkCommandBuffer cb, const Cmd& k) {
     thread_local VkBuffer vb_buf[16];
     thread_local VkDeviceSize vb_off[16];
     // pool created / finalized, or imports released (XCyrexX import windows): cached handles may be gone
-    if (const uint64_t pg = pool_gen() * 0x9E3779B97F4A7C15ull ^ import_gen(); pg != vb_gen) vb_gen = pg, memset(vb_buf, 0, sizeof vb_buf);
+    if (const uint64_t pg = (pool_gen() * 0x9E3779B97F4A7C15ull ^ import_gen()) + g_sbm_gen * 0x100000001ull; pg != vb_gen) vb_gen = pg, memset(vb_buf, 0, sizeof vb_buf);
     for (uint32_t s = 0; s < 16; s++) {
         if (!vb_buf[s] || vb_addr[s] != g_st.vbuf[s].addr || vb_size[s] != g_st.vbuf[s].size) {
-            GuestBuffer gb = g_st.vbuf[s].addr ? guest_buffer(g_st.vbuf[s].addr, g_st.vbuf[s].size) : GuestBuffer{VK_NULL_HANDLE, 0};
+            GuestBuffer gb = g_st.vbuf[s].addr ? gbuf(g_st.vbuf[s].addr, g_st.vbuf[s].size) : GuestBuffer{VK_NULL_HANDLE, 0};
             vb_addr[s] = g_st.vbuf[s].addr, vb_size[s] = g_st.vbuf[s].size, vb_buf[s] = gb.buf ? gb.buf : zero_vb, vb_off[s] = gb.buf ? gb.offset : 0;
         }
         if (g_vb_use[s] && g_vb_use_addr[s] == g_st.vbuf[s].addr && g_vb_use_size[s] == g_st.vbuf[s].size) vb[s] = g_vb_use[s], vo[s] = 0;  // the stream's copy in video memory (vb_prepare)
@@ -3180,14 +3369,17 @@ static void draw(VkCommandBuffer cb, const Cmd& k) {
         case OP_DRAW_INDEXED:            // mode, type, count, addr64, base vertex (BaseVertex variant)
         case OP_DRAW_INDEXED_INSTANCED: {  // mode, type, count, addr64, base vertex, base instance, instance count
             // indices read: count x 1 / 2 / 4 bytes (type 0 / 1 / 2)
-            GuestBuffer gb = guest_buffer((uint64_t)k.a[4] << 32 | k.a[3], (uint64_t)k.a[2] << std::min<uint32_t>(k.a[1], 2));
+            GuestBuffer gb = gbuf((uint64_t)k.a[4] << 32 | k.a[3], (uint64_t)k.a[2] << std::min<uint32_t>(k.a[1], 2));
             if (!gb.buf) {
                 if (g_skip[4]++ < 5) log("vk: index buffer %08x%08x (draw args %08x %08x %08x %08x %08x %08x) not in a pool", k.a[4], k.a[3], k.a[0], k.a[1], k.a[2], k.a[3], k.a[4], k.a[5]);
                 return;
             }
             VkIndexType it = k.a[1] == 0 ? VK_INDEX_TYPE_UINT8_EXT : k.a[1] == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
             if (it == VK_INDEX_TYPE_UINT8_EXT) { g_skip[3]++; return; }  // TODO: 8-bit indices need VK_EXT_index_type_uint8
-            vkCmdBindIndexBuffer(cb, gb.buf, gb.offset, it);
+            if (g_ib_use && g_ib_use_addr == ((uint64_t)k.a[4] << 32 | k.a[3]) && g_ib_use_size == ((uint64_t)k.a[2] << std::min<uint32_t>(k.a[1], 2)))
+                vkCmdBindIndexBuffer(cb, g_ib_use, 0, it);  // its copy in video memory (vb_prepare, NX_IB_VRAM)
+            else
+                vkCmdBindIndexBuffer(cb, gb.buf, gb.offset, it);
             if (k.op == OP_DRAW_INDEXED_INSTANCED)
                 vkCmdDrawIndexed(cb, k.a[2], k.a[7], 0, (int32_t)k.a[5], k.a[6]);
             else
@@ -3333,7 +3525,7 @@ template <class L> static void replay_list(VkCommandBuffer cb, const L& cmds) {
             case OP_COPY_BUF_BUF: {  // (r1 padding), src addr64, dst addr64, size (32-bit size_t), flags
                 g_break = "copy buf";
                 end_rendering(cb);
-                GuestBuffer src = guest_buffer((uint64_t)k.a[2] << 32 | k.a[1], k.a[5]), dst = guest_buffer((uint64_t)k.a[4] << 32 | k.a[3], k.a[5]);
+                GuestBuffer src = gbuf((uint64_t)k.a[2] << 32 | k.a[1], k.a[5]), dst = gbuf((uint64_t)k.a[4] << 32 | k.a[3], k.a[5]);
                 if (!src.buf || !dst.buf || !k.a[5]) {
                     static int bad = 0;
                     if (bad++ < 5) log("vk: skipped buffer copy %08x%08x -> %08x%08x size %u", k.a[2], k.a[1], k.a[4], k.a[3], k.a[5]);
@@ -3356,7 +3548,7 @@ template <class L> static void replay_list(VkCommandBuffer cb, const L& cmds) {
                 if (im && k.blob.size() >= 24) {  // bytes read: the region at up to 16 bytes per texel
                     int32_t r6[6];
                     memcpy(r6, k.blob.data(), 24);
-                    gb = guest_buffer((uint64_t)k.a[1] << 32 | k.a[0], (uint64_t)std::max(1, r6[3]) * std::max(1, r6[4]) * std::max(1, r6[5]) * 16);
+                    gb = gbuf((uint64_t)k.a[1] << 32 | k.a[0], (uint64_t)std::max(1, r6[3]) * std::max(1, r6[4]) * std::max(1, r6[5]) * 16);
                 }
                 if (!im || !gb.buf || k.blob.size() < 24) break;
                 int32_t rg[6];
@@ -3548,7 +3740,7 @@ template <class L> static void replay_list(VkCommandBuffer cb, const L& cmds) {
             case OP_INLINE_UNIFORM: {  // update buffer contents in GPU order
                 g_break = "inline uniform";
                 end_rendering(cb);
-                GuestBuffer gb = guest_buffer((uint64_t)k.a[1] << 32 | k.a[0], (uint64_t)k.a[2] + k.blob.size());
+                GuestBuffer gb = gbuf((uint64_t)k.a[1] << 32 | k.a[0], (uint64_t)k.a[2] + k.blob.size());
                 if (!gb.buf || k.blob.empty() || k.blob.size() > 65536 || ((gb.offset + k.a[2]) & 3) ||
                     gb.size < k.a[2] + k.blob.size()) {
                     static int bad = 0;

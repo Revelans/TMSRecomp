@@ -2073,7 +2073,8 @@ static const Topic k_topics[] = {
     {L"English patch", L"English patch & uncensor",
      L"Fan patches come as .xdelta files, one per game archive. They install as a mod: your game files are never changed. "
      L"A newer version of a patch replaces the older one by itself.",
-     {L"Download the patch and unzip it, so its .xdelta files sit in one folder. That folder's name becomes the mod's name.",
+     {L"Open patch page (GameBanana, by Gaprelrose) and download the English set, not the Spanish (espanol) ones. "
+      L"Unzip it, so its .xdelta files sit in one folder. That folder's name becomes the mod's name.",
       L"Press Install patch and pick that folder. The full English / uncensor patch takes about 20 minutes and up to 9 GB.",
       L"Done: the mod is on. The Mods page turns it off and on."},
      L"A mod that already has a romfs folder installs the same way: pick the folder that holds romfs."},
@@ -2163,6 +2164,9 @@ static void draw_guide(float x, float w) {
         case 0: bx = button_at(bx, y, game_ready() ? L"Open Setup" : L"Go to Setup", ID_G_BTN + 0, !game_ready(), [] { g_page = 6; }); break;
         case 1:
             if (idle) bx = button_at(bx, y, L"Install patch\u2026", ID_G_BTN + 1, true, [] { install_patch(); });
+            bx = button_at(bx, y, L"Open patch page", ID_G_BTN + 9, false, [] {
+                ShellExecuteW(g_wnd, L"open", L"https://gamebanana.com/mods/676474", nullptr, nullptr, SW_SHOWNORMAL);
+            });
             bx = button_at(bx, y, L"Open Mods", ID_G_BTN + 2, false, [] { g_page = 4; scan_mods(); });
             break;
         case 2:
