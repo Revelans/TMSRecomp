@@ -40,9 +40,9 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.1 beta.** It is tested up to chapter 3 with
-> saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld). **Anything after that is unknown territory**,
-> as are Intel GPUs, weaker PCs and Linux / Steam Deck: bug reports are very welcome.
+> **v0.2.3 beta.** It is tested up to chapter 3 with
+> saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
+> **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
 
 *TMSRecomp is not affiliated with, endorsed or sponsored by Nintendo, ATLUS, SEGA or Intelligent Systems. Tokyo Mirage
 Sessions #FE Encore and all related names, characters and assets are trademarks and copyrights of their owners.*
