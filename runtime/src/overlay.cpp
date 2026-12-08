@@ -844,6 +844,7 @@ bool overlay_update(void* hwnd, uint64_t buttons, int ly, bool f1, bool tab) {
         } else if ((title || camp) && (pressed & P_MINUS)) {
             confirm_kind = title ? 0 : 1;
             confirm = true, confirm_sel = confirm_kind ? 2 : 1, dirty = true;
+            log("overlay: %s exit dialog", title ? "title" : "camp");
         }
     } else if (confirm) {
         const int k = confirm_kind ? 3 : 2;

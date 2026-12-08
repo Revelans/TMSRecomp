@@ -1394,7 +1394,14 @@ static bool ui_skip(uint32_t obj) {
 }
 HLE_FN(camp_update, "camp_update") {
     // it runs every field frame; its state (short *0x9efb40, read by 0x313b04) is 0 while the menu is closed (6 = open)
-    if (ld16(ld32(0x9efb40))) overlay_camp_seen();
+    // Issue #27: the (-) Title / Quit shortcut only on the top menu. Sub screens (Items: (-) = Sort) keep minus.
+    // State 6 runs the open screen (manager +0x10) vt+0x14; the top menu's is 0x34d760.
+    if (ld16(ld32(0x9efb40))) {
+        const uint32_t scr = ld32(c->r[0] + 0x10), upd = scr ? ld32(ld32(scr) + 0x14) : 0;
+        static uint32_t last_upd = ~0u;
+        if (upd != last_upd) last_upd = upd, log("camp: screen %08x update %08x", scr, upd);
+        if (upd == 0x34d760) overlay_camp_seen();
+    }
     if (ui_skip(c->r[0])) return;
     UiDt dt_scope(c->r[0]);
     call_unhooked(c, "camp_update", {c->r[0]});
@@ -3353,14 +3360,84 @@ static std::string lua_args(Cpu* c, uint32_t L) {
     }
     return s;
 }
+static bool g_tip_armed = false;  // New Game tip (below): difficultySelect started
 static void lua_print(Cpu* c, const char* tag) {
     static const bool off = getenv("NX_LUA_LOG") && !strcmp(getenv("NX_LUA_LOG"), "0");
-    if (!off) log("[lua%s] %s", tag, lua_args(c, c->r[0]).c_str());
+    const std::string s = lua_args(c, c->r[0]);
+    if (!off) log("[lua%s] %s", tag, s.c_str());
+    if (!*tag && !s.compare(0, 27, "[difficultySelect] ACTIVATE")) g_tip_armed = true;
     c->r[0] = 0;
 }
 HLE_FN(lua_AtPrintf, "lua_AtPrintf") { lua_print(c, ""); }
 HLE_FN(lua_AtConsoleOut, "lua_AtConsoleOut") { lua_print(c, " console"); }
 HLE_FN(lua_AtTraceOut, "lua_AtTraceOut") { lua_print(c, " trace"); }
+// New Game tip (user request 12-07): after the difficulty is picked, the game's own info window (the yellow "Game
+// Difficulty" / "Tsubasa's Glasses" help) shows where the TMSRecomp settings are, then the glasses help as usual.
+// ScriptCommon/Difficulty/Difficulty.lua: difficultySelect prints ACTIVATE, ... SetDifficulty, then
+// ShowInfomation(msg, "MSG_GLASSES_INTRO_01_TITLE", "MSG_GLASSES_INTRO_01_MAIN") = UI.OpenInfomation + a
+// UI.WaitInfomation loop (UIMessage.lua). That first glasses open shows our text instead: the two labels' texts in
+// System_common.msbt's TXT2 point at our block while the window is up (the colour tags hold 0 bytes, so the plain-string
+// form of OpenInfomation cannot take them). When it closes, WaitInfomation puts the file's block back and opens the
+// glasses help in the same way OpenInfomation does; the script, still waiting, sees one window, then the next.
+// TXT2 layout as camp_settings.cpp: msg data +0xc section table, +0x14 TXT2 index; entry {+0 block, +8 size}.
+static const uint32_t INFO_WINDOW = 0x246b4c, MSG_LABEL_INDEX = 0x5c22e8, INFO_TITLE_MSG = 0x242304, INFO_MAIN_MSG = 0x24244c,
+                      LUA_TOUSERDATA_W = 0x5ade80;  // game wrapper (L, 0-based index, 1)
+static struct { uint32_t msg = 0, ent = 0, block = 0, size = 0, title = 0, main = 0; bool up = false; } g_tip;
+static std::string tip_text() {
+    const std::string R = std::string("\x0e\x00\x00\x03\x00\x02\x00\x02\x00", 9), E = std::string("\x0e\x00\x00\x03\x00\x02\x00\xff\xff", 9);
+    const int st = pad_icon_style();  // 0 Switch, 1 PlayStation, 2 Xbox
+    const std::string lr = st == 1 ? "L1 / R1" : st == 2 ? "LB / RB" : "L / R";
+    return "This PC version has settings of its own.\n\nPress " + R + "F1" + E + " on the keyboard, or " + R + "L3 + R3" + E +
+           "\n(both sticks in) on a controller, at any time.\n\nGraphics, frame rate, " + R + "battle speed" + E + ",\n" + R +
+           "EXP / money multipliers" + E + ", walk speed,\nautosave and more. The game's " + R + "Settings" + E +
+           "\nmenu has them too: press " + lr + " there.";
+}
+HLE_FN(lua_OpenInfomation, "lua_OpenInfomation") {
+    const uint32_t L = c->r[0];
+    if (g_tip_armed && !g_tip.up && gcall(c, LUA_GETTOP, {L}) == 3 && gcall(c, LUA_TYPE, {L, 2}) == 4 && gcall(c, LUA_TYPE, {L, 3}) == 4) {
+        const uint32_t tl = gcall(c, LUA_TOLSTRING, {L, 2, 0}), ml = gcall(c, LUA_TOLSTRING, {L, 3, 0});
+        if (tl && gstr(tl, 64) == "MSG_GLASSES_INTRO_01_TITLE") {
+            g_tip_armed = false;
+            const uint32_t msg = gcall(c, LUA_TOUSERDATA_W, {L, 0, 1}), data = msg ? ld32(msg + 4) : 0;
+            const uint32_t ent = data && (int32_t)ld32(data + 0x14) >= 0 ? ld32(data + 0xc) + ld32(data + 0x14) * 0x10 : 0;
+            const uint32_t sec = ent ? ld32(ent) : 0, n = sec ? ld32(sec) : 0, size = ent ? ld32(ent + 8) : 0;
+            const uint32_t ti = n ? gcall(c, MSG_LABEL_INDEX, {data, tl}) : ~0u, mi = n && ml ? gcall(c, MSG_LABEL_INDEX, {data, ml}) : ~0u;
+            if (n && n < 20000 && ti < n && mi < n) {
+                std::vector<std::string> t(n);
+                for (uint32_t i = 0; i < n; i++) {
+                    const uint32_t a = sec + ld32(sec + 4 + 4 * i), e = sec + (i + 1 < n ? ld32(sec + 8 + 4 * i) : size);
+                    t[i].assign((const char*)GPTR(a), e - a);
+                }
+                t[ti] = std::string("TMSRecomp Settings") + '\0', t[mi] = tip_text() + '\0';
+                uint32_t total = 4 + 4 * n;
+                for (auto& x : t) total += (uint32_t)x.size();
+                const uint32_t b = gcall(c, 0x5a8720, {total});  // operator new; kept (once per New Game)
+                if (b) {
+                    st32(b, n);
+                    uint32_t off = 4 + 4 * n;
+                    for (uint32_t i = 0; i < n; i++) memcpy(GPTR(b + off), t[i].data(), t[i].size()), st32(b + 4 + 4 * i, off), off += (uint32_t)t[i].size();
+                    g_tip = {msg, ent, sec, size, ti, mi, true};
+                    st32(ent + 8, off), st32(ent, b);
+                    log("new game tip: shown in the info window (then the glasses help)");
+                }
+            } else {
+                log("new game tip: message file not as expected (n %u, title %u, main %u): skipped", n, ti, mi);
+            }
+        }
+    }
+    c->r[0] = call_unhooked(c, "lua_OpenInfomation", {L});
+}
+HLE_FN(lua_WaitInfomation, "lua_WaitInfomation") {
+    const uint32_t L = c->r[0];
+    if (g_tip.up && !gcall(c, INFO_WINDOW, {0})) {  // our window closed: the file's texts back, then the glasses help
+        g_tip.up = false;
+        st32(g_tip.ent, g_tip.block), st32(g_tip.ent + 8, g_tip.size);
+        const uint32_t win = gcall(c, INFO_WINDOW, {1});
+        if (win) gcall(c, INFO_TITLE_MSG, {win, g_tip.msg, g_tip.title}), gcall(c, INFO_MAIN_MSG, {win, g_tip.msg, g_tip.main});
+        log("new game tip: closed, glasses help opened");
+    }
+    c->r[0] = call_unhooked(c, "lua_WaitInfomation", {L});
+}
 PROBE_FN(script_error, "script_error") {
     log("[lua error] %s %s: %s", c->r[1] ? gstr(c->r[1], 64).c_str() : "", c->r[2] ? gstr(c->r[2], 128).c_str() : "",
         c->r[3] ? gstr(c->r[3], 512).c_str() : "");

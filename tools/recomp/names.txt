@@ -112,6 +112,8 @@
 0x0033b9e8 camp_settings_fill  # (screen, settings values): the game's Settings page rows from the values; row 10 = difficulty: value +0x114, arrows +0x118, min +0x11c (1 unless Friendly unlocked = system +0xa6b96), max +0x120 (3; 4..4 when already Lunatic)
 0x004a0060 title_menu_update  # (?, title menu): state 0 mirrors system +0xa6b96 / +0xa6b95 (Friendly / Lunatic unlocked) into flags 0x55 / 0x56
 0x004a0a30 title_menu_return  # same flag mirror on return to the title menu
+0x0045c604 lua_OpenInfomation  # Lua UI.OpenInfomation (L): (title, main) strings, or (msg, title label/id, main label/id): info window 0x246b4c(1), title 0x2422cc / 0x242304(win, msg, idx), main 0x2423cc / 0x24244c
+0x0045c824 lua_WaitInfomation  # Lua UI.WaitInfomation (L): pushes 0x246b4c(0) != 0 (the info window is still up)
 0x0043009c lua_IsSysDiffFriendlyUnlock  # Lua: pushes system +0xa6b96
 0x004300d4 lua_IsSysDiffLunaticUnlock  # Lua: pushes system +0xa6b95 (set to 1 at game clear, 0x269708)
 0x0057b02c cam_proj_update  # (projection): engine projection object; if dirty (+0xc4) builds the 4x4 at +0x10 / +0x50 by type +0xc0: 0 perspective (fov y +0xa0, aspect +0xa4, near +0xa8, far +0xac), 1 ortho (size +0x98 / +0x9c), 2..4 off-centre ortho (+0x90..); then 0x2dc520 (+0x50). Ultrawide: aspect (hle_sys.cpp)

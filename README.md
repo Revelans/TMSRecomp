@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.3 beta.** It is tested up to chapter 3 with
+> **v0.2.4 beta.** It is tested up to chapter 3 with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
 > **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.3](#whats-new-in-v023)
+- [What's new in v0.2.4](#whats-new-in-v024)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -166,7 +166,15 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.3
+## What's new in v0.2.4
+
+- **Fixed:** on the camp item page, Minus (−) sorts items again. Before, it opened our "Title / Quit Game" dialog
+  (issue #27, thanks Fate-ice). The "(−) Title / Quit Game" shortcut now works only on the camp top menu.
+- **New Game tip:** after you pick a difficulty, the game's own info window tells you where the TMSRecomp settings are
+  (F1, or L3 + R3 on a controller). English text only.
+- This update changes the game code: after **Update**, the Setup page rebuilds `game.dll` by itself (a few minutes).
+
+### v0.2.3
 
 - **Much faster on weak and laptop graphics cards** (issue #11): the graphics card no longer reads the game's per-frame
   data over the PCIe bus; it now sits in video memory. GPU time per frame drops by about 45% here (RTX 5070 Ti), and a
