@@ -271,6 +271,7 @@ static void set_dt_literal_words(float dt) {
 // (F1 "Switch speed") is opt-in for the Reddit reports of 11-05; it slows menus and dialogue to the Switch's pace.
 static uint32_t g_tick30 = 0, g_tick60 = 0, g_tick_ui30 = 0;
 static float g_tick30_left = 1 / 30.0f;  // game time from this frame to the next 30 Hz tick
+static bool g_tick30_now = true;  // this frame has a 30 Hz tick (game time)
 static std::atomic<int> g_ui_speed{0};  // 30 or 60
 int rt::ui_speed() {
     if (!g_ui_speed) g_ui_speed = getenv("NX_UI_SPEED") && atoi(getenv("NX_UI_SPEED")) == 30 ? 30 : 60;
@@ -334,7 +335,9 @@ void rt::frame_begin() {
     g_ui_time += g_base_dt;
     apply_game_dt(battle_dt(g_base_dt));  // battles start and end: the step follows
     acc += g_game_dt;
+    const uint32_t t30 = g_tick30;
     while (acc >= 1 / 30.0f - 1e-4f) acc -= 1 / 30.0f, g_tick30++;
+    g_tick30_now = g_tick30 != t30;
     g_tick30_left = std::max(1 / 30.0f - acc, 1e-4f);
     acc60 += g_base_dt;  // the frame rate's step: the UI keeps its speed in fast battles
     if (acc60 >= 1 / 60.0f - 1e-4f) acc60 = std::min(acc60 - 1 / 60.0f, 1 / 60.0f), g_tick60++;  // at most one per frame
@@ -360,7 +363,17 @@ static bool tick_on(std::unordered_map<uint32_t, uint32_t>& m, uint32_t clock, u
     if (m.size() > 4096) m.clear();  // stale entries only ever allow one early step
     return true;
 }
-static bool tick_due(uint32_t obj) { return tick_on(g_btl_tick, g_tick30, obj); }  // a 30 Hz tick since obj's last step (new: yes)
+// A 30 Hz tick since obj's last step. A new object steps at once only on a frame with a tick, else at the next tick
+// (#29, 120 fps: objects made between ticks stepped once at once and again at the next tick, one tick ahead of the
+// objects already running; the first Session follow-up's character vanished ~0.15 s after its cue, attack invisible;
+// NX_GATE_OFF bisect: turning off either the task-delay or the process-timer gate also showed it). On the Switch
+// every object steps on the same frames.
+// NX_NEW_TICK=0: new objects step at once (old behaviour, debug).
+static bool tick_due(uint32_t obj) {
+    static const bool wait = !getenv("NX_NEW_TICK") || atoi(getenv("NX_NEW_TICK")) != 0;
+    if (wait && !g_tick30_now && !g_btl_tick.count(obj)) { g_btl_tick.emplace(obj, g_tick30); return false; }
+    return tick_on(g_btl_tick, g_tick30, obj);
+}
 static bool ui_tick_due(uint32_t obj) { return tick_on(g_ui_tick, rt::ui_speed() == 60 ? g_tick60 : g_tick_ui30, obj); }  // same, UI clock
 // Gated UI updates (UI manager, camp menu, save / load screens, open Topic, post-battle screens) run on UI ticks, but the dt
 // literals hold the frame's step: a time-based widget got 1/240 s per 60 Hz tick at 240 fps, a quarter of real time (USER
@@ -1583,6 +1596,15 @@ HLE_FN(field_roam_update, "field_roam_update") {
             c->r[0] = 0;
             return;
         }
+        if (i >= 200 && i < 300 && town) {  // debug (NX_CONTROL "travel 2AS" only): warp to Idolasphere map kind 1 area A sub S
+            const Cpu keep = *c;
+            gcall(c, 0x46c1b4, {1, (uint32_t)(i / 10 % 10), (uint32_t)(i % 10), 1000});
+            gcall(c, 0x46ed90, {obj, 8});
+            *c = keep;
+            log("field: debug warp to map kind 1 area %d sub %d", i / 10 % 10, i % 10);
+            c->r[0] = 0;
+            return;
+        }
         if (i < (int)std::size(k_shops) && (g_travel_mask >> i & 1)) {
             const Cpu keep = *c;
             gcall(c, 0x46c1b4, {0, 3, (uint32_t)k_shops[i].sub, 1000});  // RequestChangeMap(FIELD, 3, n, 1000)
@@ -2241,6 +2263,14 @@ static bool weak_mark_rule(Cpu* c, uint32_t unit, uint32_t skill) {
     if (r6 != -1 && r6 != 8 && k4c == 0x5a) r6 = 2;
     return r6 >= 0 && r6 <= 2 && ld16(skill + 0x20) != 1;
 }
+// #30: a foe remembered up to 250 ms can be gone by the next skill list (a Session kills it, the unit is freed: vtable 0,
+// vf 0x14c read at guest 0x14c -> crash). Only units still in the battle's unit slots (btl +0xd8, 16) are asked.
+static bool unit_in_battle(uint32_t unit) {
+    const uint32_t btl = ld32(ld32(0x9ef428));
+    for (uint32_t i = 0; btl && i < 16; i++)
+        if (ld32(btl + 0xd8 + 4 * i) == unit) return ld32(unit) != 0;
+    return false;
+}
 static bool skill_hits_weak(Cpu* c, uint16_t id) {
     if (!skill_offensive(id)) return false;
     const uint32_t skill = ld32(ld32(0x9ef4c4)) + 0xc + id * 0x84;
@@ -2248,7 +2278,7 @@ static bool skill_hits_weak(Cpu* c, uint16_t id) {
     bool weak = false;
     const Cpu keep = *c;
     for (auto it = g_weak_foes.begin(); it != g_weak_foes.end();) {
-        if (now - it->second > 250) { it = g_weak_foes.erase(it); continue; }
+        if (now - it->second > 250 || !unit_in_battle(it->first)) { it = g_weak_foes.erase(it); continue; }
         const uint32_t unit = it->first;
         ++it;
         if (weak || !ld32(unit + 0x804)) continue;

@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.5 beta.** It is tested up to chapter 3 with
+> **v0.2.6 beta.** It is tested up to chapter 3 with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
 > **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.5](#whats-new-in-v025)
+- [What's new in v0.2.6](#whats-new-in-v026)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -166,7 +166,16 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.5
+## What's new in v0.2.6
+
+- **Fixed:** above 30 FPS, the first follow-up attack of a Session could be invisible: the character vanished right
+  after the follow-up started, and only the hit showed (issue #29, thanks Old4444). Battle objects made between two
+  frames of the game's 30 Hz clock ran one step ahead of the others. They now wait for the clock, as on the Switch.
+- **Fixed:** with **Weak hint** on, the game could crash when a Session killed enemies and the next turn opened the
+  skill list (issue #30, thanks Anon7899). The hint no longer asks enemies that have left the battle.
+- No game code change: after **Update**, the Setup page may run a short step by itself (it relinks `game.dll`).
+
+### v0.2.5
 
 - **Fixed:** above 30 FPS, the end of a side story (for example Touma's or Tiki's first one) could freeze on the RESULTS
   background after the quest clear (issue #28, thanks Old4444). Pressing a button on RESULTS could make the game miss
