@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.4 beta.** It is tested up to chapter 3 with
+> **v0.2.5 beta.** It is tested up to chapter 3 with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
 > **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.4](#whats-new-in-v024)
+- [What's new in v0.2.5](#whats-new-in-v025)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -166,7 +166,14 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.4
+## What's new in v0.2.5
+
+- **Fixed:** above 30 FPS, the end of a side story (for example Touma's or Tiki's first one) could freeze on the RESULTS
+  background after the quest clear (issue #28, thanks Old4444). Pressing a button on RESULTS could make the game miss
+  the moment the results end. It happened only sometimes and never at 30 FPS.
+- No game code change: after **Update**, the Setup page may run a short step by itself (it relinks `game.dll`).
+
+### v0.2.4
 
 - **Fixed:** on the camp item page, Minus (−) sorts items again. Before, it opened our "Title / Quit Game" dialog
   (issue #27, thanks Fate-ice). The "(−) Title / Quit Game" shortcut now works only on the camp top menu.

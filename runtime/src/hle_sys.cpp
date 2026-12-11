@@ -2402,16 +2402,43 @@ static bool result_bg_skip(uint32_t obj, uint32_t key) {
     if (ld32(obj + 8) == 4 && fps_setting() != 30) return !tick_due(key);
     return ui_skip(key);
 }
+// RESULTS end (#28): result_flow state 14 (+0xa4) lasts one update, then the flow destroys the menu (global 0x9f3e10)
+// and sets state 0. Its pollers (Lua IsRunResultMenu 0x440cd4, 0x4a338c, 0x47dc88: 0x318a20 = state != 14) must see 14
+// to end the menu. On the Switch they see it for one 30 Hz frame. Above 30 fps an A press steps the flow early and the
+// window can be 2-3 frames, shorter than the Lua poll: the event script waited forever on a frozen RESULTS background.
+// Hold state 14 until a poller ends the menu (global no longer this object), at most 3 game 30 Hz ticks (0.1 s): after a
+// battle (mode 1) nothing polls, the hold ends on the black fade.
+static bool result_flow_skip(uint32_t obj, uint32_t key) {
+    static std::unordered_map<uint32_t, uint32_t> held;  // key: g_tick30 when the hold started
+    if (fps_setting() != 30 && ld32(obj + 0xa4) == 14 && ld32(0x9f3e10) == obj) {
+        const uint32_t t0 = held.try_emplace(key, g_tick30).first->second;
+        if (g_tick30 - t0 < 3) return true;
+        if (getenv("NX_RESULT_LOG")) log("result: menu end held 3 ticks, no poller ended it (normal after battles)");
+        held.erase(key);
+        return false;
+    }
+    held.erase(key);
+    return ui_skip(key);
+}
 #define GATED_TASK_SKIP(fn, skip) \
     HLE_FN(fn, #fn) { \
         battle_ui_seen(); \
         const uint32_t key = c->r[0] + 1 + __LINE__ % 64; \
         auto it = g_task_last.find(key); \
+        static const bool dbg_ = getenv("NX_RESULT_LOG") != nullptr; \
+        const uint32_t obj_ = c->r[0], so_ = strcmp(#fn, "result_flow_update") ? 8 : 0xa4, st0_ = ld32(obj_ + so_); \
+        static uint64_t beat_ = 0; \
+        if (dbg_ && g_frame_no - beat_ >= 480) beat_ = g_frame_no, \
+            log("post-battle: %s alive obj %08x state %u last %u mode %u +4 %u", #fn, obj_, st0_, it == g_task_last.end() ? 0 : it->second, ld32(obj_ + 0x220), ld32(obj_ + 4)); \
         if (it != g_task_last.end() && (skip)) { c->r[0] = it->second; return; } \
         if (it == g_task_last.end()) log("post-battle: %s first update (frame %llu)", #fn, (unsigned long long)g_frame_no); \
         ui_tick_due(key); \
         UiDt dt_scope(key); \
+        const uint32_t p4_ = ld32(obj_ + 4); \
         const uint32_t r = call_unhooked(c, #fn, {c->r[0]}); \
+        if (dbg_ && (it == g_task_last.end() || it->second != r || st0_ != ld32(obj_ + so_) || p4_ != ld32(obj_ + 4))) \
+            log("post-battle: %s obj %08x state %u -> %u ret %u mode %u +4 %u pad %d (frame %llu)", #fn, obj_, st0_, ld32(obj_ + so_), r, ld32(obj_ + 0x220), ld32(obj_ + 4), \
+                (int)pad_pressed_now(), (unsigned long long)g_frame_no); \
         if (r) g_task_last[key] = r; else g_task_last.erase(key), g_ui_tick.erase(key); \
         c->r[0] = r; \
     }
@@ -2419,7 +2446,7 @@ static bool result_bg_skip(uint32_t obj, uint32_t key) {
 GATED_TASK(result_update)
 GATED_TASK(levelup_update)
 GATED_TASK(skill_learn_update)
-GATED_TASK(result_flow_update)
+GATED_TASK_SKIP(result_flow_update, result_flow_skip(c->r[0], key))
 GATED_TASK_SKIP(result_bg_update, result_bg_skip(c->r[0], key))
 // Their "parts" tasks only draw (immediate sprites from the counters above, e.g. levelup_update 0x31c2a0 steps +0x68 /
 // +0x318 that levelup_parts_update draws): they run every frame. Gating them skipped the level-up screen's drawing on
