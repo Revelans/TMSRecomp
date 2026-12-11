@@ -147,7 +147,7 @@ jobs:
         run: |
           t=$(cygpath -u "$RUNNER_TEMP")/tp && mkdir -p "$t" && cd "$t"
           curl -fsSL -o sdl.zip "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL3-devel-$SDL_VER-VC.zip"
-          unzip -q sdl.zip
+          7z x -y -bso0 sdl.zip  # unzip is gone from the windows-2022 image (12-11)
           git clone -q --depth 1 --branch "$VKH_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git vkh
           # FidelityFX: the files vk_fsr3.cpp uses and the two Vulkan DLLs only (the whole SDK is several hundred MB)
           for f in api/include/ffx_api.h api/include/ffx_api_loader.h api/include/ffx_api_types.h api/include/vk/ffx_api_vk.h                    upscalers/include/ffx_upscale.h signedbin/amd_fidelityfx_loader_vk.dll signedbin/amd_fidelityfx_upscaler_vk.dll; do
