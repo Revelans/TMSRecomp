@@ -187,3 +187,5 @@
 0x00259608 msgwin_set_talker  # (message window, UTF-8 name, ?): Lua SetTalkerName (flips the window's double buffer +0xdc)
 0x0025987c msgwin_talker_msg  # (message window, msg resource, index, ?, [sp] ?): talker name from a message file
 0x002598f8 msgwin_talker_label  # (message window, msg resource, UTF-8 label, ?, [sp] ?): talker name by label
+0x003fc4b4 tswap_apply  # (swap set, field model, previous set): per-material diffuse texture swap ("s_diffuse" via 0x21ed70, which reads model +4 resource +0x68 count); set +4 count, +0xc entries 0x3c bytes, name "dummy" skipped
+0x003fdcc0 tswap_apply_all  # (swap manager): a new set finished loading (manager +0x58 state 2, 0x3fec68): applies it to every model of the field list [[0x9f479c]+0x44] (node +4 next, +8 model); 0x3f9024 applies it per model at list setup

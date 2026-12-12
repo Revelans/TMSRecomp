@@ -758,6 +758,31 @@ static void autosave_try(Cpu* c) {
     *c = keep;
 }
 PROBE_FN(player_walk, "player_walk") { autosave_try(c); }
+// #32/#33 (crash at guest 0x68, lr 0x3fc578, Fortuna office after the Idolasphere): a field model texture swap reached a model
+// whose resource (model +4) was 0; 0x21ed70 reads resource +0x68 -> crash. The swap set applies when it finishes loading
+// (tswap_apply_all) without the field list's ready flag, so a model still loading is in the list. Such a model is skipped.
+// NX_TSWAP_GUARD=0: no skip (old behaviour, debug). NX_TSWAP_LOG=1: log each swap and the field list.
+static bool tswap_log() { static const bool on = getenv("NX_TSWAP_LOG") && atoi(getenv("NX_TSWAP_LOG")); return on; }
+HLE_FN(tswap_apply, "tswap_apply") {
+    const uint32_t set = c->r[0], model = c->r[1];
+    static const bool guard = !getenv("NX_TSWAP_GUARD") || atoi(getenv("NX_TSWAP_GUARD")) != 0;
+    const uint32_t res = model ? ld32(model + 4) : 0;
+    if (tswap_log()) log("tswap: set %08x (%u) prev %08x model %08x res %08x lr %s", set, set ? ld32(set + 4) : 0, c->r[2], model, res, symbol_at(c->r[14]));
+    if (guard && !res) {
+        log("tswap: model %08x has no resource yet, texture swap skipped (lr %08x)", model, c->r[14]);
+        return;
+    }
+    call_unhooked(c, "tswap_apply", {set, model, c->r[2]});
+}
+HLE_FN(tswap_apply_all, "tswap_apply_all") {
+    if (tswap_log()) {
+        const uint32_t m = ld32(0x9f479c);
+        std::string w;
+        for (uint32_t n = m ? ld32(m + 0x44) : 0, k = 0; n && k < 64; n = ld32(n + 4), k++) if (const uint32_t md = ld32(n + 8)) w += hex_word(md) + ":" + hex_word(ld32(md + 4)) + " "; else w += "0 ";
+        log("tswap: apply all, mgr %08x set %08x, field list %08x +0x70 %u: %s", c->r[0], ld32(c->r[0] + 0x44), m, m ? ld32(m + 0x70) : 0, w.c_str());
+    }
+    call_unhooked(c, "tswap_apply_all", {c->r[0]});
+}
 PROBE_FN(player_run, "player_run") { autosave_try(c); }
 
 // Guard recovery (setting guard_regen, default 1; user request 10-30): a party member who guards (skill 6) gets 10% of
@@ -1587,7 +1612,8 @@ HLE_FN(field_roam_update, "field_roam_update") {
     g_travel_mask = town ? travel_mask(kind, area, sub) : 0;
     overlay_roam_seen(town);
     if (const int i = overlay_take_travel_request(); i >= 0) {
-        if (i >= 100 && i < 164 && town) {  // debug (NX_CONTROL "travel 1NN" only): warp to f003_NN, no checks
+        const bool dbg_ok = kind == 0 && lm;  // debug warps also leave Bloom Palace (no Tokyo Map there)
+        if (i >= 100 && i < 164 && dbg_ok) {  // debug (NX_CONTROL "travel 1NN" only): warp to f003_NN, no checks
             const Cpu keep = *c;
             gcall(c, 0x46c1b4, {0, 3, (uint32_t)(i - 100), 1000});
             gcall(c, 0x46ed90, {obj, 8});
@@ -1596,12 +1622,13 @@ HLE_FN(field_roam_update, "field_roam_update") {
             c->r[0] = 0;
             return;
         }
-        if (i >= 200 && i < 300 && town) {  // debug (NX_CONTROL "travel 2AS" only): warp to Idolasphere map kind 1 area A sub S
-            const Cpu keep = *c;
-            gcall(c, 0x46c1b4, {1, (uint32_t)(i / 10 % 10), (uint32_t)(i % 10), 1000});
+        if (((i >= 200 && i < 300) || (i >= 2000 && i < 3000)) && dbg_ok) {  // debug (NX_CONTROL "travel 2AS" / "2AAS" only): warp
+            const Cpu keep = *c;                                                   // to Idolasphere map kind 1 area A(A) sub S
+            const uint32_t area = i >= 2000 ? i / 10 % 100 : i / 10 % 10;
+            gcall(c, 0x46c1b4, {1, area, (uint32_t)(i % 10), 1000});
             gcall(c, 0x46ed90, {obj, 8});
             *c = keep;
-            log("field: debug warp to map kind 1 area %d sub %d", i / 10 % 10, i % 10);
+            log("field: debug warp to map kind 1 area %u sub %d", area, i % 10);
             c->r[0] = 0;
             return;
         }

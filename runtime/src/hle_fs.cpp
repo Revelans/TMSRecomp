@@ -9,6 +9,8 @@
 // CRCs (EnableTocCrc 0, EnableFileCrc 0, checked per pack: else the pack is left alone). Only files already in the pack
 // can be replaced (new names would need a re-sorted TOC); others are logged and ignored. The launcher's "Dump game
 // files" writes <data>/dump/<pack>/<path> with the same paths.
+#include <thread>
+#include <chrono>
 #include "plat.h"
 #ifndef _WIN32
 #include <fcntl.h>
@@ -524,6 +526,12 @@ static FileH file(uint32_t id, std::shared_ptr<VCpk>* v = nullptr) {
     return it->second.h;
 }
 static uint32_t do_read(uint32_t id, uint64_t off, uint32_t buf, uint32_t size, uint32_t* got) {
+    // debug NX_FS_DELAY_MS=n: each read waits n ms (slow storage: map loads take seconds, #32 swap-during-load race)
+    static const int delay = getenv("NX_FS_DELAY_MS") ? atoi(getenv("NX_FS_DELAY_MS")) : 0;
+    static const int after = getenv("NX_FS_DELAY_AFTER") ? atoi(getenv("NX_FS_DELAY_AFTER")) : 0;  // seconds from the first read
+    static const auto t0 = std::chrono::steady_clock::now();
+    if (delay > 0 && std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(after))
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     std::shared_ptr<VCpk> v;
     FileH h = file(id, &v);
     if (h == k_bad_file) return RES_FAIL;

@@ -40,7 +40,7 @@ into an ordinary Windows x64 program, and its graphics run on Vulkan. There is n
 > your own discretion.
 
 > [!WARNING]
-> **v0.2.6 beta.** It is tested up to chapter 3 with
+> **v0.2.7 beta.** It is tested up to chapter 3 with
 > saving and loading, on NVIDIA RTX and AMD Radeon (desktop and handheld), a GeForce 920MX laptop and Steam Deck.
 > **Anything after that is unknown territory**, as are Intel GPUs and other Linux PCs: bug reports are very welcome.
 
@@ -63,7 +63,7 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 ## Contents
 
 - [Features](#features)
-- [What's new in v0.2.6](#whats-new-in-v026)
+- [What's new in v0.2.7](#whats-new-in-v027)
 - [Requirements](#requirements)
 - [Installing and playing](#installing-and-playing)
 - [Updating](#updating)
@@ -166,7 +166,14 @@ Sessions #FE Encore and all related names, characters and assets are trademarks 
 - Copy system info and open the last log for bug reports.
 - The window icon and the Play page picture come from your own game (the NSP's icon and your title screen).
 
-## What's new in v0.2.6
+## What's new in v0.2.7
+
+- **Fixed:** a rare crash when entering the Fortuna office from Bloom Palace (issues #32 and #33, thanks Anon7899).
+  Some textures on the field characters change every few seconds. The game could do that on a character model that
+  had no data yet, and crashed. Such a model is now skipped. It gets the new textures at the next change.
+- This update changes the game code: after **Update**, the Setup page rebuilds `game.dll` by itself (a few minutes).
+
+### v0.2.6
 
 - **Fixed:** above 30 FPS, the first follow-up attack of a Session could be invisible: the character vanished right
   after the follow-up started, and only the hit showed (issue #29, thanks Old4444). Battle objects made between two
